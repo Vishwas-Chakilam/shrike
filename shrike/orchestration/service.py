@@ -22,6 +22,7 @@ from shrike.orchestration.activities import Activities
 from shrike.orchestration.runner import cancel_requested, is_finished, saved_config
 from shrike.orchestration.server import ServerError
 from shrike.orchestration.workflows import PhaseWorkflow, ScanInput, ScanWorkflow
+from shrike.packages import FEATURES
 from shrike.store import Store
 
 POLL_S = 0.5
@@ -83,7 +84,7 @@ async def drive(store: Store, scan_id: str, tick: Callable[[], None] = lambda: N
         activities=[activities.run_step, activities.record_failure, activities.order_steps,
                     activities.prepare_report, activities.finish_scan, activities.export_trace],
         workflow_runner=SandboxedWorkflowRunner(restrictions=SandboxRestrictions.default.with_passthrough_modules(
-            "shrike", "pydantic", "pydantic_core", "annotated_types", "typing_extensions")),
+            "shrike", *(feature.module for feature in FEATURES), "pydantic", "pydantic_core", "annotated_types", "typing_extensions")),
         # Heartbeats also carry cancellation back, so do not batch them for long.
         max_heartbeat_throttle_interval=timedelta(seconds=2),
         # Fail visibly. By default a bug in workflow code is retried forever and the scan just hangs.

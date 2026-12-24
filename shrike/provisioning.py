@@ -21,7 +21,8 @@ from shrike import toolspecs
 from shrike.config import ConfigError, resolve
 from shrike.context import StepContext
 from shrike.contracts import Action, CaseStatus, StepResult, StepStatus, TestCase, ToolOutcome
-from shrike.gateway import COMPOSE_SERVICE_KEYS, PACKAGE, SAFE_CAPS, Denied
+from shrike.gateway import COMPOSE_SERVICE_KEYS, SAFE_CAPS, Denied
+from shrike.packages import CORE
 from shrike.paths import is_remote, real
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox, tail
@@ -812,8 +813,8 @@ def run_probe(ctx: StepContext, agent: str, name: str, mode: str, spec: dict[str
         command += ["--account", "/login/account.json"]
     outcome = sandbox.run(
         name, PROBE_IMAGE, command, purpose, timeout_s=timeout_s, read_only=True, user="65534:65534",
-        mounts=[(PACKAGE / "sidecar" / "probe.py", "/shrike/probe.py", True),
-                (PACKAGE / "redaction.py", "/shrike/redaction.py", True), (folder, "/work", True), *(login.mounts if login else [])], **placement)
+        mounts=[(CORE / "sidecar" / "probe.py", "/shrike/probe.py", True),
+                (CORE / "redaction.py", "/shrike/redaction.py", True), (folder, "/work", True), *(login.mounts if login else [])], **placement)
     if login:
         login.clean_logs(outcome)
     if outcome.timed_out:

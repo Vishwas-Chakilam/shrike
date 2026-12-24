@@ -24,13 +24,13 @@ import yaml
 
 from shrike.config import Config, resolve
 from shrike.contracts import Action, Decision, PolicyDecision, ToolOutcome, ToolRequest
+from shrike.packages import ROOTS
 from shrike.paths import is_remote, real, tree_digest
 from shrike.process import HostProcess
 from shrike.redaction import redact
 from shrike.store import Store
 from shrike.toolspecs import TOOL_IMAGES, TOOLS, Arg
 
-PACKAGE = Path(__file__).resolve().parent
 MAX_OUTPUT = 200 * 1024 * 1024
 MIN_FREE_DISK = 1024 * 1024 * 1024
 GRANT_SECONDS = 60
@@ -69,13 +69,15 @@ AGENT_ACTIONS: dict[str, set[Action]] = {
     "browser": CONTAINERS | {Action.LLM_CALL, Action.EXTERNAL_TARGET, Action.PROVIDE_CREDENTIALS},
     "api": CONTAINERS | {Action.LLM_CALL, Action.EXTERNAL_TARGET, Action.PROVIDE_CREDENTIALS},
     "cli_testing": CONTAINERS | {Action.LLM_CALL, Action.INSTALL_DEPENDENCIES},
-    "desktop": CONTAINERS,
+    "desktop": CONTAINERS | {Action.BUILD_IMAGE},
     "performance": CONTAINERS | {Action.LOAD_TEST},
     "test_data": {Action.LLM_CALL},
     "requirements": {Action.READ_SOURCE, Action.LLM_CALL},
     "verification": {Action.READ_SOURCE, Action.LLM_CALL},
     "reporting": {Action.READ_SOURCE},
     "integration": CONTAINERS | {Action.PULL_IMAGE},
+    "quality": CONTAINERS | {Action.LLM_CALL, Action.READ_SOURCE},
+    "standards": {Action.READ_SOURCE},
 }
 
 RUN_FLAGS_VALUE = {"--name", "--network", "--network-alias", "--mount", "--workdir", "--env", "--user", "--memory",
@@ -268,12 +270,12 @@ class Gateway:
     def _check_path(self, kind: Arg, flag: str, value: str) -> None:
         if kind is Arg.POLICY:
             # Not anywhere in the run directory: it also holds copies of the project, with the project's own settings.
-            ours = self._inside(value, PACKAGE) or (
+            ours = self._inside(value, *ROOTS) or (
                 self._inside(value, self.run_dir) and real(Path(value)).parent == self.run_dir / "scanners")
             if value and not ours:
                 raise Denied(f"{flag} must name a file that belongs to Shrike")
             return
-        roots = {Arg.READ: (self.target, self.run_dir, PACKAGE), Arg.WRITE: (self.run_dir,)}.get(kind)
+        roots = {Arg.READ: (self.target, self.run_dir, *ROOTS), Arg.WRITE: (self.run_dir,)}.get(kind)
         if roots and not self._inside(value, *roots):
             raise Denied(f"{flag} path is outside the permitted directories")
 
@@ -392,7 +394,7 @@ class Gateway:
             raise Denied("Only bind mounts and scan volumes are allowed")
         readonly = "readonly" in fields and fields["readonly"] in {"", "true"}
         source = fields.get("source", "")
-        if self._inside(source, self.run_dir) or (readonly and self._inside(source, self.target, PACKAGE)):
+        if self._inside(source, self.run_dir) or (readonly and self._inside(source, self.target, *ROOTS)):
             return
         raise Denied("Mounts must be the run directory, or read-only project source")
 

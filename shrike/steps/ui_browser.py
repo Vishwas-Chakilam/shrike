@@ -23,7 +23,7 @@ from shrike.contracts import (
     TestCase,
     fingerprint_of,
 )
-from shrike.gateway import PACKAGE
+from shrike.packages import CORE
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox, tail
 from shrike.sidecar.probe import UNSAFE, UNSAFE_LINK
@@ -107,7 +107,7 @@ def _run(ctx: StepContext, sandbox: Sandbox, target: p.Target, login: p.Login | 
         "ui-browser", IMAGE, ["/shrike/browser.cjs", "--start", target.user_url, "--via", target.via,
                                   *(["--account", "/login/account.json"] if login and login.folder else [])],
         "Open the application in Chromium: crawl, check layout, forms and accessibility", entrypoint="node",
-        mounts=[(PACKAGE / "sidecar" / "browser.cjs", "/shrike/browser.cjs", True), (folder, "/work", False),
+        mounts=[(CORE / "sidecar" / "browser.cjs", "/shrike/browser.cjs", True), (folder, "/work", False),
                 *(login.mounts if login else [])],
         memory="2g", shm_size="512m", timeout_s=seconds + 180, **target.placement)
     if login:

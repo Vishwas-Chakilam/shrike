@@ -26,7 +26,7 @@ from shrike.contracts import (
     TestCase,
     fingerprint_of,
 )
-from shrike.gateway import PACKAGE
+from shrike.packages import CORE
 from shrike.paths import real
 from shrike.sandbox import Sandbox, cleanup, tail
 
@@ -186,7 +186,7 @@ class Bench:
                 suffix, runners.PYTHON_IMAGE, ["python", "/shrike/load.py", "/in/load.json", "/out/load.json"],
                 "Measure response times inside the sandbox network", network="app", detach=True, read_only=True,
                 user=runners.container_user(), env=runners.environment(),
-                mounts=[(PACKAGE / "sidecar", "/shrike", True),
+                mounts=[(CORE / "sidecar", "/shrike", True),
                         (real(self.ctx.run_dir / saved).parent, "/in", True), (output, "/out", False)])
             if started.exit_code:
                 return None, f"The load container could not start: {tail(started.stderr_path, 500).strip()}"

@@ -1,3 +1,5 @@
+"""Pytest fixtures for Shrike's own tests and for feature packages. Only tests import this."""
+
 from pathlib import Path
 
 import pytest

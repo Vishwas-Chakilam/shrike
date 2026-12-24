@@ -1,0 +1,6 @@
+# The samples are scanned, not shipped: some are weak on purpose, and rewriting them to please a linter would spoil them.
+extend = "../../pyproject.toml"
+cache-dir = "../../.ruff_cache"
+
+[lint]
+extend-ignore = ["BLE001", "PLW1510", "S102"]

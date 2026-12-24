@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated, Any
@@ -47,6 +48,7 @@ from shrike.orchestration.runner import (
     saved_config,
     step_rows,
 )
+from shrike.packages import FEATURES
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox
 from shrike.store import Store
@@ -58,6 +60,10 @@ config_app = typer.Typer(help="Change Shrike's own configuration.", no_args_is_h
 llm_app = typer.Typer(help="Choose the LLM provider, or test it.", rich_markup_mode=None)
 app.add_typer(config_app, name="config")
 config_app.add_typer(llm_app, name="llm")
+for _feature in FEATURES:
+    for _name, _place in getattr(_feature.load(), "COMMANDS", {}).items():
+        _module, _, _attribute = _place.partition(":")
+        app.add_typer(getattr(import_module(_module), _attribute), name=_name)
 
 DOCTOR_SCAN = "0" * 12  # doctor uses the gateway too, under an id no real scan has
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")  # upper case only, so a pasted key is refused

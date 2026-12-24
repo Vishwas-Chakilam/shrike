@@ -13,7 +13,7 @@ from shrike import provisioning as p
 from shrike import toolspecs
 from shrike.context import StepContext
 from shrike.contracts import Confidence, Finding, Severity, StepResult, StepStatus, fingerprint_of
-from shrike.gateway import PACKAGE
+from shrike.packages import CORE
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox, tail
 from shrike.sidecar.probe import UNSAFE_LINK
@@ -50,7 +50,7 @@ def run(ctx: StepContext) -> StepResult:
         ["zap-baseline.py", "-t", url, "-J", "report.json", "-m", str(SPIDER_MINUTES), "-T",
          str(PASSIVE_MINUTES), "--autooff", "--hook", "/shrike/zap_hook.py", "-z", ZAP_OPTIONS],
         "OWASP ZAP baseline scan: follows every link and applies passive rules",
-        mounts=[(PACKAGE / "sidecar" / "zap_hook.py", "/shrike/zap_hook.py", True), (folder, "/zap/wrk", False)],
+        mounts=[(CORE / "sidecar" / "zap_hook.py", "/shrike/zap_hook.py", True), (folder, "/zap/wrk", False)],
         # Java then knows no other host than the target, wherever a page or a redirect points.
         env={"SHRIKE_VIA": target.via, "JAVA_TOOL_OPTIONS": "-Djdk.net.hosts.file=/zap/wrk/hosts"},
         memory="3g", timeout_s=60 * (SPIDER_MINUTES + PASSIVE_MINUTES + 8), **target.placement)

@@ -15,7 +15,6 @@ from shrike.discovery.files import clean
 
 AGENT = "coordinator"
 ADVISABLE_SECTIONS = {"functional", "ui", "nonfunctional"}
-NEEDS_APPLICATION = {"api.contract", "dast.passive", "dast.zap", "ui.browser", "perf.load", "func.generated"}
 INSTRUCTIONS = """\
 You help plan the quality assessment of a software project. You may only
 - suggest leaving out steps from the list below that cannot produce a useful result for this project, each with a reason
@@ -56,11 +55,11 @@ def run(ctx: StepContext) -> StepResult:
             if step.name == "brd.trace":
                 reason = None if traceable else "There are no requirements to trace"
             elif manifest is not None and not uncertain:
-                reason = _inapplicable(step.name, manifest, bool(ctx.options.get("target_url")))
+                reason = step.unsuitable and step.unsuitable(manifest, bool(ctx.options.get("target_url")))
         if reason:
             reasons[step.name] = reason
     if "env.provision" not in reasons and not any(
-            step.name in NEEDS_APPLICATION and step.name not in reasons for step in specs):
+            step.needs_app and step.name not in reasons for step in specs):
         reasons["env.provision"] = "No enabled step needs a running application"
 
     supplied = any(item.origin == "supplied" for item in requirements.requirements)
@@ -103,28 +102,6 @@ def _incomplete(ctx: StepContext) -> bool:
 def _chosen(ctx: StepContext, step: StepSpec) -> bool:
     """The user named this step with --only, so it runs and reports for itself whether it applies."""
     return any(step.name == item or step.name.startswith(f"{item}.") for item in ctx.config.scan.only)
-
-
-def _inapplicable(name: str, manifest: Manifest, target_url: bool) -> str | None:
-    types = set(manifest.app_types)
-    containers = bool(manifest.dockerfiles or manifest.compose_files)
-    served = target_url or containers or bool(
-        types & {"web", "api", "graphql", "microservices", "service"} or manifest.endpoints or manifest.openapi_files)
-    # The source does not always show that an application has pages, so ui.browser decides once it is running.
-    if name in {"dast.passive", "dast.zap", "ui.browser", "perf.load"} and not served:
-        return "No web application, API or container was found, and no target URL was given"
-    if name == "api.contract" and not (target_url or manifest.endpoints or manifest.openapi_files
-                                       or types & {"api", "graphql"}):
-        return "No API endpoint or API description was found"
-    if name == "cli.behaviour" and "cli" not in types:
-        return "No command-line interface was found"
-    if name == "desktop.smoke" and "desktop" not in types:
-        return "No desktop application was found"
-    if name == "func.existing" and not manifest.test_suites:
-        return "No test suite was found"
-    if name == "func.generated" and not (served or types & {"cli", "library"}):
-        return "Nothing that generated tests could exercise was found"
-    return None
 
 
 def _advice(ctx: StepContext, manifest: Manifest, eligible: list[StepSpec]) -> Advice:

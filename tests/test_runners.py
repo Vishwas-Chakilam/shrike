@@ -398,6 +398,8 @@ class Handler(BaseHTTPRequestHandler):
             print("UNEXPECTED", self.path, flush=True)
     def log_message(self, *args):
         print("HIT", self.path, flush=True)
+# The default queue of 5 drops connections at the concurrency used here, and each then waits a second to retry.
+ThreadingHTTPServer.request_queue_size = 128
 ThreadingHTTPServer(("", 8000), Handler).serve_forever()
 """
 
