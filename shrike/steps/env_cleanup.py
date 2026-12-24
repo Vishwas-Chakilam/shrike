@@ -1,14 +1,28 @@
-"""Remove what this scan created in Docker. Runs after every scan, including cancelled ones."""
+"""Remove what this scan created in Docker, and its copy of the project. Runs after cancelled scans too."""
 
 from __future__ import annotations
 
 from shrike.context import StepContext
 from shrike.contracts import StepResult, StepStatus
 from shrike.gateway import ToolUnavailable
+from shrike.paths import discard, real
 from shrike.sandbox import Sandbox, built_images, cleanup
 
 
 def run(ctx: StepContext) -> StepResult:
+    result = _containers(ctx)
+    # The copy holds whatever secrets the source holds, and nothing needs it once the containers are gone.
+    folder = real(ctx.run_dir)
+    try:
+        discard(folder / "stage")
+    except OSError:
+        pass  # what is left is listed below
+    if left := sorted(str(path) for path in folder.glob("stage*")):
+        result.coverage_gaps.append(f"Shrike's copy of the project could not be deleted. Delete it yourself: {', '.join(left)}")
+    return result
+
+
+def _containers(ctx: StepContext) -> StepResult:
     sandbox = Sandbox(ctx.gateway, "environment")
     try:
         if not ctx.gateway.stopped():  # a cancelled scan may start nothing, not even this check

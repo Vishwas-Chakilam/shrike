@@ -23,7 +23,7 @@ from shrike.context import StepContext
 from shrike.contracts import Action, CaseStatus, StepResult, StepStatus, TestCase, ToolOutcome
 from shrike.gateway import COMPOSE_SERVICE_KEYS, SAFE_CAPS, Denied
 from shrike.packages import CORE
-from shrike.paths import is_remote, real
+from shrike.paths import discard, is_remote, real
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox, tail
 from shrike.sidecar.probe import disguises, mask
@@ -152,25 +152,6 @@ def parse_env(text: str) -> dict[str, str]:
 
 def _is_link(entry: os.DirEntry[str]) -> bool:
     return entry.is_symlink() or entry.is_junction()
-
-
-def _make_writable(function: Callable[..., Any], path: str, error: BaseException) -> None:
-    """Git objects and similar files are read-only on Windows, which stops rmtree."""
-    if os.name != "nt" or os.path.islink(path):  # a container may have planted a link to a file of the user
-        raise error
-    os.chmod(path, stat.S_IWRITE)
-    function(path)
-
-
-def discard(path: Path) -> None:
-    """Delete a directory. On Linux a container may have left files that only root can delete; move those aside."""
-    if not os.path.lexists(path):
-        return
-    try:
-        shutil.rmtree(path, onexc=_make_writable)
-    except OSError:
-        number = next(n for n in range(1, 10_000) if not os.path.lexists(path.with_name(f"{path.name}.old{n}")))
-        path.rename(path.with_name(f"{path.name}.old{number}"))
 
 
 def read_output(path: Path, limit: int = 50 * 1024 * 1024) -> bytes:

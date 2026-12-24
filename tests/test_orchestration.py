@@ -410,6 +410,23 @@ def test_cleanup_removes_built_images_or_says_how(make_ctx, monkeypatch, cancell
         subprocess.run(["docker", "image", "rm", "--force", image], capture_output=True, check=False)
 
 
+@pytest.mark.parametrize("stuck", [False, True])
+def test_cleanup_deletes_the_copy_of_the_project(make_ctx, monkeypatch, stuck):
+    ctx = make_ctx()
+    monkeypatch.setenv("PATH", "")  # even without Docker, and after a cancellation
+    (ctx.run_dir / "CANCEL").touch()
+    copy = ctx.run_dir / "stage" / ".git" / "objects"
+    copy.mkdir(parents=True)
+    (copy / "a").write_text("secret", encoding="utf-8")
+    (copy / "a").chmod(0o444)
+    if stuck:
+        monkeypatch.setattr("shrike.paths.shutil.rmtree", lambda *_, **__: (_ for _ in ()).throw(PermissionError()))
+    result = env_cleanup.run(ctx)
+    assert (ctx.run_dir / "stage").exists() is False
+    assert any("could not be deleted" in gap for gap in result.coverage_gaps) == stuck
+    assert not stuck or str(ctx.run_dir / "stage.old1") in result.coverage_gaps[-1]
+
+
 def test_cleanup_without_docker(make_ctx, monkeypatch):
     ctx = make_ctx()
     monkeypatch.setenv("PATH", "")

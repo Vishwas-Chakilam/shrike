@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 
 def real(path: Path) -> Path:
@@ -54,3 +57,22 @@ def tree_digest(root: Path) -> str:
             for part in entry:  # lengths keep neighbouring fields from being confused with each other
                 total.update(len(part).to_bytes(8, "big") + part)
     return total.hexdigest()
+
+
+def _make_writable(function: Callable[..., Any], path: str, error: BaseException) -> None:
+    """Git objects and similar files are read-only on Windows, which stops rmtree."""
+    if os.name != "nt" or os.path.islink(path):  # a container may have planted a link to a file of the user
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
+
+
+def discard(path: Path) -> None:
+    """Delete a directory. On Linux a container may have left files that only root can delete; move those aside."""
+    if not os.path.lexists(path):
+        return
+    try:
+        shutil.rmtree(path, onexc=_make_writable)
+    except OSError:
+        number = next(n for n in range(1, 10_000) if not os.path.lexists(path.with_name(f"{path.name}.old{n}")))
+        path.rename(path.with_name(f"{path.name}.old{number}"))

@@ -45,6 +45,9 @@ A11Y = {  # rule: title, severity, WCAG success criterion, advice
     "color-contrast": ("Text has too little contrast", Severity.LOW, "1.4.3", "Aim for a ratio of at least 4.5:1."),
 }
 
+# Chromium says this about security headers that only work over HTTPS.
+IGNORED_HEADER = "header has been ignored, because the URL's origin was untrustworthy"
+
 
 class Report:
     """Collects one test case per check and one finding per kind of problem."""
@@ -152,6 +155,9 @@ def _screenshots(ctx: StepContext, folder: Path, seen: dict[str, Any]) -> dict[s
 def _judge(ctx: StepContext, target: p.Target, seen: dict[str, Any], shots: dict[str, Evidence],
            login: p.Login | None) -> StepResult:
     report, pages = Report(ctx, target), seen["pages"]
+    if target.shown_url.startswith("http://"):  # about the sandbox's plain HTTP, not about the application
+        for page in pages:
+            page["console"] = [text for text in page["console"] if IGNORED_HEADER not in text]
     loaded = [page for page in pages if page["status"] and page["status"] < 400]
     gaps = []
     if login:
