@@ -11,6 +11,7 @@ import sys
 import time
 
 import pytest
+from shrike_tests import func_generated
 
 from shrike.config import Config, ConfigError, load
 from shrike.contracts import (
@@ -28,7 +29,7 @@ from shrike.gateway import ApprovalRequired, Denied, Dialogue, ToolUnavailable
 from shrike.llm import prompt
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox
-from shrike.steps import func_generated, verify
+from shrike.steps import verify
 
 WINDOWS = sys.platform == "win32"
 LIMITS = ["--memory", "1g", "--cpus", "1", "--pids-limit", "64"]
@@ -98,7 +99,7 @@ def test_child_processes_do_not_search_the_project_for_programs(make_ctx, monkey
 def test_network_paths_are_refused_without_being_opened(make_ctx, monkeypatch, via):
     import ntpath
 
-    from shrike import provisioning
+    from shrike_web import provisioning
 
     ctx = make_ctx()
     opened, real = [], ntpath._getfinalpathname

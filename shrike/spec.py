@@ -22,6 +22,7 @@ TYPES = {
     "functional": "Whether features work", "cli": "Command-line programs", "desktop": "Desktop programs",
     "performance": "Speed under load", "fuzz": "Unexpected input", "regression": "What changed since the last scan",
     "requirements": "Business requirements", "compliance": "Coverage of testing standards",
+    "mcp": "MCP tools from your own configuration",
 }
 ALL = frozenset({"quick", "standard", "deep"})
 FULL = frozenset({"standard", "deep"})

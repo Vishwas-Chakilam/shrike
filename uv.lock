@@ -6,6 +6,19 @@ resolution-markers = [
     "python_full_version < '3.15'",
 ]
 
+[manifest]
+members = [
+    "shrike",
+    "shrike-assist",
+    "shrike-mcp",
+    "shrike-quality",
+    "shrike-requirements",
+    "shrike-standards",
+    "shrike-static",
+    "shrike-tests",
+    "shrike-web",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.7"
@@ -1051,7 +1064,6 @@ dependencies = [
     { name = "httpx" },
     { name = "jinja2" },
     { name = "pydantic" },
-    { name = "pypdf" },
     { name = "pyyaml" },
     { name = "reportlab" },
     { name = "rich" },
@@ -1060,6 +1072,16 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+all = [
+    { name = "shrike-assist" },
+    { name = "shrike-mcp" },
+    { name = "shrike-quality" },
+    { name = "shrike-requirements" },
+    { name = "shrike-standards" },
+    { name = "shrike-static" },
+    { name = "shrike-tests" },
+    { name = "shrike-web" },
+]
 dev = [
     { name = "mypy" },
     { name = "pytest" },
@@ -1074,18 +1096,117 @@ requires-dist = [
     { name = "jinja2", specifier = ">=3.1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "pydantic", specifier = ">=2.10" },
-    { name = "pypdf", specifier = ">=5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "reportlab", specifier = ">=4" },
     { name = "rich", specifier = ">=13" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
+    { name = "shrike-assist", marker = "extra == 'all'", editable = "packages/assist" },
+    { name = "shrike-mcp", marker = "extra == 'all'", editable = "packages/mcp" },
+    { name = "shrike-quality", marker = "extra == 'all'", editable = "packages/quality" },
+    { name = "shrike-requirements", marker = "extra == 'all'", editable = "packages/requirements" },
+    { name = "shrike-standards", marker = "extra == 'all'", editable = "packages/standards" },
+    { name = "shrike-static", marker = "extra == 'all'", editable = "packages/static" },
+    { name = "shrike-tests", marker = "extra == 'all'", editable = "packages/tests" },
+    { name = "shrike-web", marker = "extra == 'all'", editable = "packages/web" },
     { name = "temporalio", specifier = ">=1.30" },
     { name = "typer", specifier = ">=0.15" },
     { name = "types-pyyaml", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["all", "dev"]
+
+[[package]]
+name = "shrike-assist"
+version = "0.2.0"
+source = { editable = "packages/assist" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-mcp"
+version = "0.2.0"
+source = { editable = "packages/mcp" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-quality"
+version = "0.2.0"
+source = { editable = "packages/quality" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-requirements"
+version = "0.2.0"
+source = { editable = "packages/requirements" }
+dependencies = [
+    { name = "pypdf" },
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pypdf", specifier = ">=5" },
+    { name = "shrike", editable = "." },
+]
+
+[[package]]
+name = "shrike-standards"
+version = "0.2.0"
+source = { editable = "packages/standards" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-static"
+version = "0.2.0"
+source = { editable = "packages/static" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-tests"
+version = "0.2.0"
+source = { editable = "packages/tests" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-web"
+version = "0.2.0"
+source = { editable = "packages/web" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
 
 [[package]]
 name = "temporalio"

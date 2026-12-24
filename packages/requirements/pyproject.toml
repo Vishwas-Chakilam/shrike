@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shrike-requirements"
+version = "0.2.0"
+description = "Requirements, traceability and threat model"
+requires-python = ">=3.12"
+license = "LicenseRef-Proprietary"
+authors = [{ name = "Vishwas Chakilam" }]
+classifiers = ["Private :: Do Not Upload"]
+dependencies = ["shrike==0.2.0", "pypdf>=5"]
+
+[tool.setuptools.packages.find]
+include = ["shrike_requirements*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.json", "*.md", "*.cjs", "**/*.yaml", "**/*.json", "**/*.md", "**/*.cjs"]
+
+[tool.uv.sources]
+shrike = { workspace = true }

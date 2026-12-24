@@ -37,7 +37,7 @@ def test_a_broken_package_is_not_mistaken_for_a_missing_one(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("changes", [
-    {"phase": "report"}, {"phase": "cleanup"}, {"agent": "invented"}, {"section": "core"}, {"types": frozenset()},
+    {"phase": "report"}, {"phase": "cleanup"}, {"agent": "invented"}, {"section": "core", "optional": False}, {"types": frozenset()},
     {"types": frozenset({"invented"})}, {"module": "shrike.gateway"}, {"module": "os"}])
 def test_a_package_cannot_claim_more_than_a_feature(monkeypatch, changes):
     assert catalog._steps_of(provide(monkeypatch, step())) == (step(),)
@@ -48,7 +48,7 @@ def test_a_package_cannot_claim_more_than_a_feature(monkeypatch, changes):
 def test_every_type_has_a_step_and_every_step_a_type():
     used = {name for spec in catalog.STEPS for name in spec.types}
     assert used <= set(TYPES)
-    assert all(spec.types for spec in catalog.STEPS if spec.section != "core" and spec.name != "ext.mcp")
+    assert all(spec.types for spec in catalog.STEPS if spec.section != "core" and not spec.absent)
 
 
 def test_the_folder_being_scanned_cannot_provide_code(tmp_path):

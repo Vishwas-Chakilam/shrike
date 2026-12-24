@@ -9,6 +9,8 @@ import pytest
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
+from shrike_requirements import brd_extract, brd_trace, threat_model
+from shrike_requirements.requirements import parse_document
 
 from shrike.catalog import STEPS
 from shrike.config import Config, ScanConfig
@@ -25,9 +27,8 @@ from shrike.contracts import (
     ThreatModel,
     TraceMatrix,
 )
-from shrike.discovery.requirements import parse_document
 from shrike.gateway import Cancelled
-from shrike.steps import brd_extract, brd_trace, discover, plan, threat_model
+from shrike.steps import discover, plan
 
 WEB = {
     "app.py": ("from flask import Flask, render_template\nimport sqlite3, stripe\napp = Flask(__name__)\n"

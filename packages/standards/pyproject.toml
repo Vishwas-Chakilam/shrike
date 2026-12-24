@@ -17,3 +17,6 @@ include = ["shrike_standards*"]
 
 [tool.setuptools.package-data]
 "*" = ["*.yaml", "*.json", "*.md", "*.cjs", "**/*.yaml", "**/*.json", "**/*.md", "**/*.cjs"]
+
+[tool.uv.sources]
+shrike = { workspace = true }

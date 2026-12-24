@@ -35,6 +35,11 @@ class Feature:
 
 
 FEATURES = (
+    Feature("shrike_static", "Static analysis", required=True),
+    Feature("shrike_web", "Running application", required=True),
+    Feature("shrike_tests", "Functional tests"),
+    Feature("shrike_requirements", "Requirements and threat model"),
+    Feature("shrike_mcp", "Your own MCP tools"),
     Feature("shrike_quality", "Fuzzing and regression"),
     Feature("shrike_standards", "Coverage of testing standards"),
     Feature("shrike_assist", "Skills and AI assistants"),

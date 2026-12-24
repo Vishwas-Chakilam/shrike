@@ -21,10 +21,19 @@ dependencies = [
   "pyyaml>=6",
   "jinja2>=3.1",
   "reportlab>=4",
-  "pypdf>=5",
 ]
 
 [project.optional-dependencies]
+all = [
+  "shrike-static==0.2.0",
+  "shrike-web==0.2.0",
+  "shrike-tests==0.2.0",
+  "shrike-requirements==0.2.0",
+  "shrike-mcp==0.2.0",
+  "shrike-quality==0.2.0",
+  "shrike-standards==0.2.0",
+  "shrike-assist==0.2.0",
+]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13", "types-PyYAML"]
 
 [project.scripts]
@@ -53,6 +62,7 @@ target-version = "py312"
 
 [tool.mypy]
 exclude = "^tests/fixtures/"
+files = ["shrike", "scripts", "packages/*/shrike_*/**/*.py"]
 python_version = "3.12"
 ignore_missing_imports = true
 check_untyped_defs = true
@@ -60,3 +70,16 @@ plugins = ["pydantic.mypy"]
 
 [tool.ruff.lint]
 ignore = ["RUF012"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+shrike-static = { workspace = true }
+shrike-web = { workspace = true }
+shrike-tests = { workspace = true }
+shrike-requirements = { workspace = true }
+shrike-mcp = { workspace = true }
+shrike-quality = { workspace = true }
+shrike-standards = { workspace = true }
+shrike-assist = { workspace = true }
