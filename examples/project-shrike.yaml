@@ -1,0 +1,11 @@
+# Goes into the scanned project as shrike.yaml. Shrike does not fully trust this file: it reads only these
+# three sections and ignores the rest with a warning.
+project:
+  name: my-application
+
+scan:
+  mode: standard # quick, standard or deep
+  ui: true
+
+report:
+  formats: [pdf, html, json, sarif]

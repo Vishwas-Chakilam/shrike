@@ -3,15 +3,59 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "shrike-local-review"
-version = "0.1.0"
-description = "Offline Python security review and CI reporting"
+name = "shrike"
+version = "0.2.0"
+description = "Local-first defensive security and QA assessment CLI"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "MIT"
+license = "LicenseRef-Proprietary"
+authors = [{ name = "Vishwas Chakilam" }]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+classifiers = ["Private :: Do Not Upload"]
+dependencies = [
+  "temporalio>=1.30",
+  "pydantic>=2.10",
+  "typer>=0.15",
+  "rich>=13",
+  "httpx>=0.27",
+  "pyyaml>=6",
+  "jinja2>=3.1",
+  "reportlab>=4",
+  "pypdf>=5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13", "types-PyYAML"]
 
 [project.scripts]
 shrike = "shrike.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["shrike*"]
+
+[tool.setuptools.package-data]
+shrike = ["**/*.yaml", "**/*.yml", "**/*.html", "**/*.j2", "**/*.md", "sidecar/*.py", "sidecar/*.cjs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "docker: needs a running Docker engine",
+  "tools: needs external scanners on PATH",
+  "temporal: starts a local Temporal server",
+]
+
+[tool.ruff]
+extend-exclude = ["tests/fixtures"]  # deliberately flawed sample projects
+line-length = 110
+target-version = "py312"
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+plugins = ["pydantic.mypy"]
+
+[tool.ruff.lint]
+ignore = ["RUF012"]

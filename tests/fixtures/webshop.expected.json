@@ -1,0 +1,35 @@
+{
+  "must": [
+    {"name": "SQL injection in the product API", "category": ["SAST"], "cwe": ["CWE-89"], "file": "shop/api.py", "near": "db.execute(f\"SELECT"},
+    {"name": "Shell command built from a request", "category": ["SAST"], "cwe": ["CWE-78"], "file": "shop/api.py", "near": "shell=True"},
+    {"name": "Cookie without flags in the source", "category": ["SAST"], "cwe": ["CWE-614", "CWE-1004"], "file": "shop/pages.py", "near": "response.set_cookie(\"session\", secrets"},
+    {"name": "Vulnerable PyYAML", "category": ["SCA"], "file": "jobs/requirements.txt", "text": "CVE-2020-14343"},
+    {"name": "Container runs as root", "category": ["IAC"], "file": "Dockerfile", "text": "(?i)root"},
+    {"name": "Secret in the source", "category": ["SECRETS"], "file": "shop/payment_settings.py"},
+    {"name": "Secret in .env", "category": ["SECRETS"], "file": ".env"},
+    {"name": "Failing unit test", "category": ["FUNCTIONAL"], "text": "test_order_of_exactly_fifty_ships_free", "scans": ["standard"]},
+    {"name": "Server error on malformed JSON", "category": ["API", "FUNCTIONAL"], "text": "POST /api/orders.*(malformed JSON|server error)", "scans": ["standard"]},
+    {"name": "Customer list needs no sign-in", "category": ["DAST", "API"], "cwe": ["CWE-306"], "text": "/api/customers", "scans": ["standard"]},
+    {"name": "No Content-Security-Policy", "category": ["DAST"], "text": "(?i)content[- ]security[- ]policy|\\bcsp\\b", "scans": ["standard"]},
+    {"name": "No nosniff header", "category": ["DAST"], "text": "(?i)x-content-type-options", "scans": ["standard"]},
+    {"name": "Pages can be framed", "category": ["DAST"], "text": "(?i)framed|clickjacking", "scans": ["standard"]},
+    {"name": "Session cookie without HttpOnly", "category": ["DAST"], "cwe": ["CWE-1004"], "text": "(?i)httponly", "scans": ["standard"]},
+    {"name": "Form fields without labels", "category": ["ACCESSIBILITY"], "text": "(?i)label.*/contact", "scans": ["standard"]}
+  ],
+  "allowed": [
+    {"name": "The staff cookie lacks flags too", "category": ["SAST"], "cwe": ["CWE-614", "CWE-1004"], "file": "shop/pages.py"},
+    {"name": "Other PyYAML advisories", "category": ["SCA"], "text": "(?i)pyyaml"},
+    {"name": "No health check", "category": ["IAC"], "file": "Dockerfile", "text": "(?i)healthcheck"},
+    {"name": "Python's own server banner", "category": ["DAST"], "text": "(?i)version|banner|server leaks"},
+    {"name": "Other cookie flags", "category": ["DAST"], "text": "(?i)cookie"},
+    {"name": "Other missing security headers", "category": ["DAST"], "text": "(?i)header|policy|spectre|isolation|cache"},
+    {"name": "The contact form has no CSRF token", "category": ["DAST"], "text": "(?i)csrf"}
+  ],
+  "must_not": [
+    {"name": "Parameterized queries are not injection", "category": ["SAST"], "file": "shop/database.py"},
+    {"name": "Order list refuses anonymous access", "cwe": ["CWE-306"], "text": "/api/orders"},
+    {"name": "Text instead of a product number is handled", "category": ["API"], "text": "server_error.*/api/products"},
+    {"name": "The other tests pass", "category": ["FUNCTIONAL"], "text": "test_(search|large|small|quantity|order_is)"},
+    {"name": "scrypt is not a weak hash", "cwe": ["CWE-328"]}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "must": [],
+  "allowed": [],
+  "must_not": [
+    {"name": "Constant SQL with parameters", "cwe": ["CWE-89"]},
+    {"name": "Program without a shell", "cwe": ["CWE-78"]},
+    {"name": "Escaped HTML", "cwe": ["CWE-79"]},
+    {"name": "Cookie with every flag", "text": "(?i)cookie"},
+    {"name": "Container with its own user", "category": ["IAC"]}
+  ]
+}

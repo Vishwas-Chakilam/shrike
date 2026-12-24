@@ -1,0 +1,157 @@
+# Written for Shrike from the OWASP Top 10 for LLM Applications (2025) risk descriptions.
+rules:
+  - id: ai-js-untrusted-system-prompt
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data is placed in the system prompt, so a user can give the model instructions with the application's authority.
+    metadata:
+      title: Untrusted input in a system prompt
+      severity: high
+      confidence: medium
+      cwe: ["CWE-1427"]
+      owasp: ["LLM01:2025 - Prompt Injection"]
+      fix: Keep the system prompt constant. Send user text in a separate user message and treat the reply as untrusted.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|body|params|headers|cookies)$
+      - pattern: await $REQUEST.json()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: '({..., role: "system", ..., content: $PROMPT, ...})'
+              - pattern: '({..., role: "developer", ..., content: $PROMPT, ...})'
+              - pattern: new SystemMessage($PROMPT)
+              - pattern: "$CLIENT.messages.create({..., system: $PROMPT, ...}, ...)"
+              - pattern: "$CLIENT.responses.create({..., instructions: $PROMPT, ...}, ...)"
+              - pattern: "generateText({..., system: $PROMPT, ...})"
+              - pattern: "streamText({..., system: $PROMPT, ...})"
+          - focus-metavariable: $PROMPT
+
+  - id: ai-js-output-to-code
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Text written by a model is run as code. Anyone who can influence the prompt can run code here.
+    metadata:
+      title: Model output executed as code
+      severity: critical
+      confidence: high
+      cwe: ["CWE-94"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Do not execute model output. Ask for structured data, validate it and map it to fixed operations.
+    mode: taint
+    pattern-sources: &ai_js_output
+      - pattern: $CLIENT.chat.completions.create(...)
+      - pattern: $CLIENT.responses.create(...)
+      - pattern: $CLIENT.messages.create(...)
+      - pattern: generateText(...)
+      - patterns:
+          - pattern: $MODEL.invoke(...)
+          - metavariable-regex:
+              metavariable: $MODEL
+              regex: (?i).*(llm|chain|chat|model|agent).*
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: vm.runInNewContext(...)
+      - pattern: vm.runInThisContext(...)
+
+  - id: ai-js-output-to-shell
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Text written by a model reaches a command line. Anyone who can influence the prompt can run commands here.
+    metadata:
+      title: Model output run as a command
+      severity: critical
+      confidence: high
+      cwe: ["CWE-78"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Let the model choose from a fixed list of commands, and validate every argument.
+    mode: taint
+    pattern-sources: *ai_js_output
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RUN($CMD, ...)
+              - pattern: $CP.$RUN($CMD, ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(exec|execSync|spawn|spawnSync|execFile)$
+          - focus-metavariable: $CMD
+
+  - id: ai-js-output-to-sql
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: SQL written by a model is run directly, so a prompt can read or change any data this account can reach.
+    metadata:
+      title: Model output run as SQL
+      severity: high
+      confidence: high
+      cwe: ["CWE-89"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Let the model fill in values for fixed queries, or use a read-only account limited to safe views.
+    mode: taint
+    pattern-sources: *ai_js_output
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($SQL, ...)
+              - pattern: $DB.execute($SQL, ...)
+              - pattern: $DB.raw($SQL, ...)
+              - pattern: $DB.$queryRawUnsafe($SQL, ...)
+          - focus-metavariable: $SQL
+
+  - id: ai-js-output-to-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Text written by a model is inserted as HTML, so a prompt can put script in the page.
+    metadata:
+      title: Model output rendered as raw HTML
+      severity: high
+      confidence: medium
+      cwe: ["CWE-79"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Show the text as text, or sanitize it with a maintained library such as DOMPurify.
+    mode: taint
+    pattern-sources: *ai_js_output
+    pattern-sanitizers:
+      - pattern: DOMPurify.sanitize(...)
+      - pattern: sanitizeHtml(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $NODE.innerHTML = $HTML
+              - pattern: $NODE.insertAdjacentHTML($WHERE, $HTML)
+              - pattern: "({__html: $HTML})"
+          - focus-metavariable: $HTML
+
+  - id: ai-js-secret-in-prompt
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A prompt contains a credential. Users can often get a model to repeat its instructions.
+    metadata:
+      title: Credential written into a prompt
+      severity: high
+      confidence: medium
+      cwe: ["CWE-798"]
+      owasp: ["LLM07:2025 - System Prompt Leakage"]
+      fix: Remove the credential, replace it, and let application code use it outside the model's view.
+    patterns:
+      - pattern-either:
+          - pattern: '({..., role: "system", ..., content: "$TEXT", ...})'
+          - pattern: '({..., role: "developer", ..., content: "$TEXT", ...})'
+          - pattern: 'generateText({..., system: "$TEXT", ...})'
+          - patterns:
+              - pattern: $NAME = "$TEXT"
+              - metavariable-regex:
+                  metavariable: $NAME
+                  regex: (?i).*prompt.*
+      - metavariable-regex:
+          metavariable: $TEXT
+          regex: (?is).*\b(password|passphrase|api[ _-]?key|secret|access[ _-]?token)\b\s*(is|:|=)\s*['"]?[^\s'"{]*[0-9][^\s'"{]*

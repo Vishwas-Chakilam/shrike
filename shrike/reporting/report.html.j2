@@ -1,0 +1,279 @@
+{% macro severity(level) %}
+<span class="tag {{ {'critical': 'bad', 'high': 'bad', 'medium': 'warn'}.get(level, 'none') }}">{{ level }}</span>
+{%- endmacro %}
+{% macro status(value) %}
+<span class="tag {{ {'passed': 'good', 'completed': 'good', 'failed': 'bad', 'error': 'bad', 'blocked': 'warn', 'partial': 'warn', 'waiting': 'warn', 'running': 'warn'}.get(value, 'none') }}">{{ value|label }}</span>
+{%- endmacro %}
+{% macro bullets(lines, empty) %}
+{% if lines %}
+<ul>{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>
+{% else %}
+<p>{{ empty }}</p>
+{% endif %}
+{% endmacro %}
+{% macro place(file, line) %}{% if file %}<code>{{ file }}{% if line %}:{{ line }}{% endif %}</code>{% endif %}{% endmacro %}
+{% macro row(name, value) %}{% if value %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endif %}{% endmacro %}
+{% macro proofs(items) %}
+{% for proof in items %}
+<div>{{ proof.kind|label }}: {{ proof.summary }}
+{%- if proof.artifact %}{% set link = href(proof.artifact) %} ({% if link %}<a href="{{ link }}">{{ proof.artifact }}</a>{% else %}<code>{{ proof.artifact }}</code>{% endif %}){% endif %}</div>
+{% endfor %}
+{% endmacro %}
+{% macro finding(item) %}
+<article class="finding">
+<h4>{{ item.finding_id }}: {{ item.title }}</h4>
+<p>{% if item.priority %}<span class="tag none">{{ item.priority }}</span>{% else %}{{ severity(item.severity.value) }}{% endif %}
+ {{ status(item.status.value) }}
+ <span class="soft">{{ item.category }}, {{ item.confidence.value }} confidence</span></p>
+<dl>
+{% if item.file %}<dt>Location</dt><dd>{{ place(item.file, item.line) }}</dd>{% endif %}
+{{ row("URL", item.url) }}
+{% if item.package %}<dt>Package</dt><dd>{{ item.package }} {{ item.package_version or "" }}{% if item.fixed_version %}, fixed in {{ item.fixed_version }}{% endif %}</dd>{% endif %}
+{{ row("Advisory", item.advisory) }}
+{% if item.cvss is not none %}<dt>CVSS</dt><dd>{{ item.cvss }}</dd>{% endif %}
+{{ row("Weakness", item.cwe|join(", ")) }}
+{{ row("OWASP", item.owasp|join(", ")) }}
+{{ row("Impact", item.impact) }}
+{{ row("Recommendation", item.recommendation) }}
+{{ row("Status reason", item.status_reason) }}
+<dt>Reported by</dt><dd>{{ item.scanner }}{% if item.rule_id %}, rule {{ item.rule_id }}{% endif %}</dd>
+<dt>Evidence</dt><dd>{% if item.evidence %}{{ proofs(item.evidence) }}{% elif data.evidence_included %}None was recorded{% else %}Left out by configuration{% endif %}</dd>
+</dl>
+</article>
+{% endmacro %}
+{% macro by_severity(items) %}
+{% for level in severities %}
+{% set group = items|selectattr("severity.value", "equalto", level)|list %}
+{% if group %}
+<h4>{{ level|capitalize }} ({{ group|length }})</h4>
+{% for item in group %}{{ finding(item) }}{% endfor %}
+{% endif %}
+{% endfor %}
+{% endmacro %}
+{% macro tests(items, defects, sections, noun) %}
+{% if items %}
+<div class="scroll"><table><thead><tr><th scope="col">Result</th><th scope="col">Test</th><th scope="col">Type</th><th scope="col">Detail</th><th scope="col">Time</th></tr></thead><tbody>
+{% for case in items %}
+<tr><td>{{ status(case.status.value) }}</td><td class="wide">{{ case.case_id }}: {{ case.title }}</td><td>{{ case.category }}</td><td class="wide">{{ case.detail }}{{ proofs(case.evidence) }}</td><td>{% if case.duration_ms is not none %}{{ (case.duration_ms / 1000)|duration }}{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}
+<p><strong>No {{ noun }} test produced a result.</strong> This is not a pass.</p>
+{% endif %}
+{{ coverage(data.coverage|selectattr("section", "in", sections)|list) }}
+{% if defects %}
+<h3>Defects</h3>
+<p>Defects have a priority. They are not security vulnerabilities and have no CVSS score.</p>
+{% for item in defects %}{{ finding(item) }}{% endfor %}
+{% endif %}
+{% endmacro %}
+{% macro coverage(items) %}
+{% if items %}
+<div class="scroll"><table><thead><tr><th scope="col">Step</th><th scope="col">Status</th><th scope="col">Result or reason</th></tr></thead><tbody>
+{% for step in items %}
+<tr><td class="wide">{{ step.title }}<br><span class="soft">{{ step.name }}</span></td><td>{{ status(step.status) }}</td><td class="wide">{{ step.reason or step.summary }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endmacro %}
+{% macro facts(title, items) %}
+{% if items %}
+<h3>{{ title }}</h3>
+<ul>{% for item in items %}<li>{{ item.name }}{% if item.detail %}: {{ item.detail }}{% endif %} {{ place(item.file, item.line) }}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+{% set sections = ["Executive summary", "Assessment scope", "Application architecture", "Assessment methodology", "Threat model", "Security posture", "Vulnerability findings", "Functional test results", "Nonfunctional test results", "Business requirements traceability", "Screenshots and supporting evidence", "Dependency vulnerability inventory", "Remediation recommendations", "Assessment limitations", "Blocked and skipped tests", "Execution statistics and LLM expenditure"] %}
+{% macro heading(number) %}<h2 id="s{{ number }}">{{ number }}. {{ sections[number - 1] }}</h2>{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{ policy }}">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shrike assessment: {{ data.project }}</title>
+<style>{{ style }}</style>
+</head>
+<body>
+<a class="skip" href="#s1">Skip to the summary</a>
+<main>
+<header>
+<h1>Assessment of {{ data.project }}</h1>
+<p class="soft">Shrike {{ data.shrike_version }}, scan {{ data.scan_id }}, {{ data.mode }} mode, written {{ data.generated_at|when }}</p>
+</header>
+{% if not data.complete %}
+<div class="banner bad" role="note"><p><strong>This assessment is incomplete.</strong> None of these areas passed:</p>
+<ul>{% for reason in data.incomplete_reasons %}<li>{{ reason }}</li>{% endfor %}</ul></div>
+{% endif %}
+{% if data.not_checked %}
+<div class="banner warn" role="note"><p><strong>Not checked.</strong> These steps in scope did not run. That is not a pass:</p>
+<ul>{% for reason in data.not_checked %}<li>{{ reason }}</li>{% endfor %}</ul></div>
+{% elif data.complete %}
+<div class="banner good"><p><strong>Every step in scope ran.</strong>{% if not_run %} Steps outside the scope are listed in section 15.{% endif %}</p></div>
+{% endif %}
+
+{{ heading(1) }}
+{% for line in data.executive_summary %}<p>{{ line }}</p>{% endfor %}
+<div class="scroll"><table><caption>Security findings</caption><thead><tr><th scope="col">Status</th>{% for level in severities %}<th scope="col" class="num">{{ level|capitalize }}</th>{% endfor %}</tr></thead><tbody>
+{% for name, counts in data.severity_counts.items() %}
+<tr><th scope="row">{{ name|capitalize }}</th>{% for level in severities %}<td class="num">{{ counts[level] }}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody></table></div>
+<nav aria-labelledby="contents"><h3 id="contents">Contents</h3><ol>{% for title in sections %}<li><a href="#s{{ loop.index }}">{{ title }}</a></li>{% endfor %}</ol></nav>
+
+{{ heading(2) }}
+<dl><dt>Project</dt><dd>{{ data.project }}</dd><dt>Location</dt><dd><code>{{ data.target }}</code></dd><dt>Scan created</dt><dd>{{ data.created|when }}</dd></dl>
+{{ bullets(data.scope, "") }}
+
+{{ heading(3) }}
+{% if data.architecture %}
+{% set app = data.architecture.manifest %}
+<dl>
+<dt>Files</dt><dd>{{ data.architecture.files_total }}</dd>
+{{ row("Application types", app.app_types|join(", ")) }}
+<dt>Languages</dt><dd>{% for name, count in app.languages.items() %}{{ name }} ({{ count }}){{ ", " if not loop.last }}{% else %}None identified{% endfor %}</dd>
+{{ row("Package managers", app.package_managers|join(", ")) }}
+<dt>Dependencies</dt><dd>{{ data.architecture.dependencies_total }}{% for name, count in data.architecture.dependencies_by_ecosystem.items() %}, {{ name }} {{ count }}{% endfor %}</dd>
+{{ row("Container files", (app.dockerfiles + app.compose_files)|join(", ")) }}
+</dl>
+{{ facts("Frameworks", app.frameworks) }}{{ facts("Entry points", app.entry_points) }}{{ facts("Authentication", app.auth) }}
+{{ facts("Data stores", app.data_stores) }}{{ facts("Integrations", app.integrations) }}{{ facts("Sensitive data", app.sensitive_data) }}
+{% if app.endpoints %}
+<h3>Endpoints</h3>
+<div class="scroll"><table><thead><tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Source</th><th scope="col">Authentication hint</th></tr></thead><tbody>
+{% for point in app.endpoints %}<tr><td>{{ point.method }}</td><td>{{ point.path }}</td><td>{{ place(point.file, point.line) }}</td><td>{{ point.auth_hint or "None found" }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if app.architecture_mermaid %}<h3>Diagram source (Mermaid)</h3><pre>{{ app.architecture_mermaid }}</pre>{% endif %}
+{% else %}
+<p>Repository discovery produced no result, so the architecture is unknown.</p>
+{% endif %}
+
+{{ heading(4) }}
+{{ bullets(data.methodology, "") }}
+
+{{ heading(5) }}
+{% if data.threat_model %}
+<h3>Assets</h3>{{ bullets(data.threat_model.assets, "None identified.") }}
+<h3>Trust boundaries</h3>{{ bullets(data.threat_model.trust_boundaries, "None identified.") }}
+<h3>Data flows</h3>{{ bullets(data.threat_model.data_flows, "None identified.") }}
+<h3>Threats</h3>
+<p>These are risks to consider, not confirmed vulnerabilities.</p>
+{% if data.threat_model.threats %}
+<div class="scroll"><table><thead><tr><th scope="col">Threat</th><th scope="col">STRIDE</th><th scope="col">Asset</th><th scope="col">Mitigations</th><th scope="col">Source</th></tr></thead><tbody>
+{% for threat in data.threat_model.threats %}
+<tr><td class="wide">{{ threat.threat_id }}: {{ threat.title }}<br><span class="soft">{{ threat.description }}</span></td><td>{{ threat.stride }}</td><td>{{ threat.asset }}{% if threat.boundary %}, {{ threat.boundary }}{% endif %}</td><td class="wide">{{ bullets(threat.mitigations, "None proposed.") }}{% if threat.related_findings %}Related findings: {{ threat.related_findings|join(", ") }}{% endif %}</td><td>{{ threat.source }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>No threats were recorded.</p>{% endif %}
+{% else %}
+<p><strong>No threat model was produced.</strong> See section 15 for the reason.</p>
+{% endif %}
+
+{{ heading(6) }}
+<p>This is a summary of recorded results. Shrike does not calculate an overall score.</p>
+{{ bullets(data.posture, "No security check has a recorded result.") }}
+{{ coverage(data.coverage|selectattr("section", "equalto", "security")|list) }}
+{% if cases.security %}{{ tests(cases.security, [], [], "security") }}{% endif %}
+
+{{ heading(7) }}
+<h3>Verified ({{ verified|length }})</h3>
+{% if verified %}{{ by_severity(verified) }}{% else %}<p>No security finding has been verified.</p>{% endif %}
+<h3>Unverified ({{ unverified|length }})</h3>
+{% if unverified %}<p>A tool reported these and nothing has confirmed them yet.</p>{{ by_severity(unverified) }}{% else %}<p>There are no unverified security findings.</p>{% endif %}
+<h3>False positives ({{ data.false_positives|length }})</h3>
+{% if data.false_positives %}
+<p>These were reported and then rejected. They are not counted anywhere else in this report.</p>
+<div class="scroll"><table><thead><tr><th scope="col">Finding</th><th scope="col">Location</th><th scope="col">Why it was rejected</th></tr></thead><tbody>
+{% for item in data.false_positives %}<tr><td class="wide">{{ item.finding_id }}: {{ item.title }}</td><td>{{ place(item.file, item.line) }}{{ item.url or "" }}</td><td class="wide">{{ item.status_reason or "No reason was recorded" }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>None.</p>{% endif %}
+
+{{ heading(8) }}
+{{ tests(cases.functional, functional, ["functional", "ui"], "functional") }}
+
+{{ heading(9) }}
+{{ tests(cases.nonfunctional, nonfunctional, ["nonfunctional"], "nonfunctional") }}
+{% for step in data.coverage if step.section == "nonfunctional" and step.metrics %}
+<h3>Measurements: {{ step.title }}</h3>
+<dl>{% for name, value in step.metrics.items() %}<dt>{{ name|label }}</dt><dd>{{ value|plain }}</dd>{% endfor %}</dl>
+{% endfor %}
+
+{{ heading(10) }}
+{% if data.traceability %}
+<div class="scroll"><table><thead><tr><th scope="col">Requirement</th><th scope="col">Origin</th><th scope="col">Result</th><th scope="col">Tests</th><th scope="col">Note</th></tr></thead><tbody>
+{% for item in data.traceability %}<tr><td class="wide">{{ item.requirement_id }}: {{ item.text }}</td><td>{{ item.origin }}</td><td>{{ status(item.result) }}</td><td>{{ item.case_ids|join(", ") or "None" }}</td><td>{{ item.note }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>{{ data.traceability_note }}</p>{% endif %}
+
+{{ heading(11) }}
+{% for shot in data.screenshots %}
+{% set source = image(shot) %}
+<figure>{% if source %}<img src="{{ source }}" width="{{ shot.width }}" height="{{ shot.height }}" alt="Screenshot: {{ shot.caption }}">{% else %}<p>This screenshot could not be read.</p>{% endif %}<figcaption>{{ shot.source }}: {{ shot.caption }} <span class="soft">({{ shot.artifact }})</span></figcaption></figure>
+{% else %}<p>There are no screenshots.</p>{% endfor %}
+<p>Text evidence is listed with the finding or test it supports. Its links work only while this file stays in the scan's own report folder.{% if not data.evidence_included %} Evidence was left out by configuration.{% endif %}</p>
+{% if cases.integration %}
+<h3>Configured MCP tools</h3>
+<p>Passed means only that the tool answered. Shrike keeps the answer as evidence and does not interpret it.</p>
+{{ tests(cases.integration, [], [], "MCP") }}
+{% endif %}
+
+{{ heading(12) }}
+{% if data.dependencies %}
+<div class="scroll"><table><thead><tr><th scope="col">Package</th><th scope="col">Severity</th><th scope="col">Advisories</th><th scope="col">Fixed in</th><th scope="col">Found in</th><th scope="col">Findings</th></tr></thead><tbody>
+{% for item in data.dependencies %}<tr><td>{{ item.package }} {{ item.version }}</td><td>{{ severity(item.severity.value) }}</td><td>{{ item.advisories|join(", ") }}</td><td>{{ item.fixed_versions|join(", ") or "No fix recorded" }}</td><td>{{ item.files|join(", ") }}</td><td>{{ item.finding_ids|join(", ") }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>No vulnerable dependency was recorded. The table shows whether the dependency checks ran.</p>{% endif %}
+{{ coverage(data.coverage|selectattr("name", "in", ["sca.osv", "sca.trivy"])|list) }}
+
+{{ heading(13) }}
+{% if data.remediation %}
+<ol>{% for item in data.remediation %}<li>{{ severity(item.severity.value) }} {{ item.recommendation }}<br><span class="soft">{{ item.finding_ids|join(", ") }}. {{ item.verified }} of {{ item.finding_ids|length }} verified.</span></li>{% endfor %}</ol>
+{% else %}<p>There are no findings to fix. Read section 15 before drawing a conclusion from that.</p>{% endif %}
+
+{{ heading(14) }}
+{{ bullets(data.limitations, "") }}
+
+{{ heading(15) }}
+{% if not_run %}<p><strong>None of these steps passed.</strong> They did not run to completion.</p>{{ coverage(not_run) }}{% else %}<p>Every step ran.</p>{% endif %}
+<h3>All steps</h3>
+{{ coverage(data.coverage) }}
+
+{{ heading(16) }}
+<dl>
+<dt>Elapsed time</dt><dd>{{ stats.elapsed_s|duration }}</dd>
+<dt>Step retries</dt><dd>{{ stats.retries }}</dd>
+<dt>LLM calls</dt><dd>{{ stats.llm_calls }}</dd>
+<dt>LLM tokens</dt><dd>{{ stats.llm_tokens }}</dd>
+<dt>LLM cost</dt><dd>{{ stats.llm_cost }}</dd>
+</dl>
+{% if stats.agents %}
+<div class="scroll"><table><caption>Agents (last attempt of each step; steps can overlap)</caption><thead><tr><th scope="col">Agent</th><th scope="col" class="num">Steps</th><th scope="col" class="num">Time</th><th scope="col" class="num">Retries</th></tr></thead><tbody>
+{% for item in stats.agents %}<tr><td>{{ item.agent }}</td><td class="num">{{ item.steps }}</td><td class="num">{{ item.seconds|duration }}</td><td class="num">{{ item.retries }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if stats.tools %}
+<div class="scroll"><table><caption>Tools (a nonzero exit is not always a failure)</caption><thead><tr><th scope="col">Tool</th><th scope="col">Agent</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Time</th><th scope="col" class="num">Nonzero exits</th><th scope="col" class="num">Timeouts</th><th scope="col" class="num">Output limit</th><th scope="col" class="num">Cancelled</th></tr></thead><tbody>
+{% for item in stats.tools %}<tr><td>{{ item.tool }}</td><td>{{ item.agent }}</td><td class="num">{{ item.runs }}</td><td class="num">{{ item.seconds|duration }}</td><td class="num">{{ item.nonzero_exits }}</td><td class="num">{{ item.timeouts }}</td><td class="num">{{ item.truncated }}</td><td class="num">{{ item.cancelled }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if stats.llm %}
+<div class="scroll"><table><caption>Language model use</caption><thead><tr><th scope="col">Agent</th><th scope="col">Model</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Input tokens</th><th scope="col" class="num">Output tokens</th><th scope="col" class="num">Cost</th></tr></thead><tbody>
+{% for item in stats.llm %}<tr><td>{{ item.agent }}</td><td>{{ item.model }}</td><td class="num">{{ item.calls }}</td><td class="num">{{ item.failed }}</td><td class="num">{{ item.input_tokens }}</td><td class="num">{{ item.output_tokens }}</td><td class="num">{% if item.cost_usd is none %}unknown{% else %}${{ "%.4f"|format(item.cost_usd) }}{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+<h3>Approvals</h3>
+{% if stats.approvals %}
+<div class="scroll"><table><thead><tr><th scope="col">Action</th><th scope="col">Answer</th><th scope="col">Request</th><th scope="col">Answered</th></tr></thead><tbody>
+{% for item in stats.approvals %}<tr><td>{{ item.action|label }}<br><span class="soft">{{ item.agent }}</span></td><td>{{ item.status }}</td><td class="wide">{{ item.summary }}{% if item.note %}<br>Note: {{ item.note }}{% endif %}</td><td>{{ item.answered|when if item.answered else "Not answered" }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>No approval was requested.</p>{% endif %}
+<h3>Refused requests</h3>
+{% if stats.denials %}
+<div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Agent</th><th scope="col">Request</th><th scope="col">Refused by</th><th scope="col">Reason</th></tr></thead><tbody>
+{% for item in stats.denials %}<tr><td>{{ item.at|when }}</td><td>{{ item.agent }}</td><td>{{ item.what|label }}</td><td>{{ "The user" if item.by_user else "Policy" }}</td><td class="wide">{{ item.reason }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>The gateway refused no request.</p>{% endif %}
+</main>
+</body>
+</html>

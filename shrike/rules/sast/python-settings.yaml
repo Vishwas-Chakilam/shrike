@@ -1,0 +1,157 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: py-weak-hash
+    languages: [python]
+    severity: WARNING
+    message: MD5 and SHA-1 can be forged and are far too fast for passwords.
+    metadata:
+      title: Weak hash function
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-328"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use SHA-256 for integrity and Argon2, scrypt or bcrypt for passwords. If the hash is not used for security, pass usedforsecurity=False.
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+          - pattern: hashlib.new("md5", ...)
+          - pattern: hashlib.new("sha1", ...)
+      - pattern-not: hashlib.$ANY(..., usedforsecurity=False, ...)
+
+  - id: py-weak-cipher
+    languages: [python]
+    severity: ERROR
+    message: This cipher or mode does not keep data confidential.
+    metadata:
+      title: Broken cipher or mode
+      severity: high
+      confidence: high
+      cwe: ["CWE-327"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use authenticated encryption such as AES-GCM or ChaCha20-Poly1305 with a fresh nonce.
+    pattern-either:
+      - pattern: Crypto.Cipher.DES.new(...)
+      - pattern: Crypto.Cipher.DES3.new(...)
+      - pattern: Crypto.Cipher.ARC4.new(...)
+      - pattern: Crypto.Cipher.Blowfish.new(...)
+      - pattern: Crypto.Cipher.AES.new($KEY, Crypto.Cipher.AES.MODE_ECB, ...)
+      - pattern: cryptography.hazmat.primitives.ciphers.modes.ECB()
+      - pattern: cryptography.hazmat.primitives.ciphers.algorithms.TripleDES(...)
+      - pattern: cryptography.hazmat.primitives.ciphers.algorithms.ARC4(...)
+
+  - id: py-insecure-random
+    languages: [python]
+    severity: WARNING
+    message: The random module is predictable, so an attacker can guess the value.
+    metadata:
+      title: Secret made with a predictable random generator
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-338"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use the secrets module.
+    patterns:
+      - pattern: $NAME = <... random.$FUNCTION(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|password|passwd|otp|nonce|session_?id|api_?key|csrf).*
+
+  - id: py-jwt-not-verified
+    languages: [python]
+    severity: ERROR
+    message: The token's signature is not checked, so anyone can write their own claims.
+    metadata:
+      title: JWT accepted without verifying its signature
+      severity: high
+      confidence: high
+      cwe: ["CWE-347"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Verify with a key and an explicit list of allowed algorithms.
+    pattern-either:
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: 'jwt.decode(..., algorithms=[..., "none", ...], ...)'
+      - pattern: jwt.encode(..., algorithm="none", ...)
+
+  - id: py-debug-enabled
+    languages: [python]
+    severity: WARNING
+    message: Debug mode shows source and settings to visitors, and Flask's debugger can run code.
+    metadata:
+      title: Debug mode is enabled
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-489"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: Turn debug off by default and enable it only from a local environment setting.
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.debug = True
+      - pattern: fastapi.FastAPI(..., debug=True, ...)
+      - patterns:
+          - pattern: DEBUG = True
+          - pattern-not-inside: |
+              def $FUNCTION(...): ...
+
+  - id: py-permissive-cors
+    languages: [python]
+    severity: WARNING
+    message: Any website can call this API from a visitor's browser and read the answer.
+    metadata:
+      title: CORS allows every origin
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-942"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: List the exact origins that need access. Never combine a wildcard with credentials.
+    pattern-either:
+      - pattern: flask_cors.CORS(..., origins="*", ...)
+      - pattern: flask_cors.CORS(..., origins=["*"], ...)
+      - pattern: 'flask_cors.CORS(..., resources={..., $PATH: {..., "origins": "*", ...}, ...}, ...)'
+      - pattern: $APP.add_middleware(..., allow_origins=["*"], ...)
+      - pattern: CORS_ALLOW_ALL_ORIGINS = True
+      - pattern: CORS_ORIGIN_ALLOW_ALL = True
+      - pattern: $RESPONSE.headers["Access-Control-Allow-Origin"] = "*"
+
+  - id: py-insecure-cookie
+    languages: [python]
+    severity: WARNING
+    message: The cookie can be sent over plain HTTP or read by script in the page.
+    metadata:
+      title: Cookie without Secure or HttpOnly
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-614", "CWE-1004"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: Set secure=True, httponly=True and a SameSite value.
+    pattern-either:
+      - patterns:
+          - pattern: $RESPONSE.set_cookie($NAME, ...)
+          - pattern-not: $RESPONSE.set_cookie(..., secure=$SECURE, ..., httponly=$HTTP, ...)
+          - pattern-not: $RESPONSE.set_cookie(..., **$OPTIONS)
+      - pattern: $RESPONSE.set_cookie(..., secure=False, ...)
+      - pattern: $RESPONSE.set_cookie(..., httponly=False, ...)
+      - pattern: SESSION_COOKIE_SECURE = False
+      - pattern: SESSION_COOKIE_HTTPONLY = False
+      - pattern: CSRF_COOKIE_SECURE = False
+      - pattern: $APP.config["SESSION_COOKIE_SECURE"] = False
+      - pattern: $APP.config["SESSION_COOKIE_HTTPONLY"] = False
+
+  - id: py-tls-not-verified
+    languages: [python]
+    severity: ERROR
+    message: Certificates are not checked, so anyone on the network path can read and change the traffic.
+    metadata:
+      title: TLS certificate verification is disabled
+      severity: high
+      confidence: high
+      cwe: ["CWE-295"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Keep verification on and add your own certificate authority if you need one.
+    pattern-either:
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CONTEXT.verify_mode = ssl.CERT_NONE
+      - pattern: $SESSION.verify = False
+      - pattern: requests.$VERB(..., verify=False, ...)
+      - pattern: httpx.$VERB(..., verify=False, ...)

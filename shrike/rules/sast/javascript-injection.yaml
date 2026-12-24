@@ -1,0 +1,207 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: js-sql-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data becomes part of the SQL text, so a caller can change what the query does.
+    metadata:
+      title: SQL query built from request data
+      severity: high
+      confidence: high
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Keep the SQL constant and pass values as query parameters.
+    mode: taint
+    pattern-sources: &js_sources
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|body|params|headers|cookies|files|url|originalUrl)$
+      - pattern: ctx.query
+      - pattern: ctx.params
+      - pattern: ctx.request.body
+      - pattern: await $REQUEST.json()
+    pattern-sanitizers: &js_numbers
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+    pattern-sinks: &js_sql_sinks
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($SQL, ...)
+              - pattern: $DB.execute($SQL, ...)
+              - pattern: $DB.raw($SQL, ...)
+              - pattern: $DB.$queryRawUnsafe($SQL, ...)
+              - pattern: $DB.$executeRawUnsafe($SQL, ...)
+          - pattern-not: "$DB.query({...}, ...)"
+          - focus-metavariable: $SQL
+
+  - id: js-sql-string-building
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: SQL is assembled from strings at run time. If any part comes from outside, this is SQL injection.
+    metadata:
+      title: SQL query assembled from strings
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Keep the SQL constant and pass values as query parameters. Check names against a fixed list.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "`...${$VALUE}...`"
+              - pattern: '"$TEXT" + $VALUE'
+          # The text itself must start like a statement, otherwise any template string would count.
+          - pattern-regex: (?i)(?:`(?=\s*(?:select|insert|update|delete|drop|alter|create|with)\s)[^`]*`|["'](?=\s*(?:select|insert|update|delete|drop|alter|create|with)\s))[^\n]*
+    pattern-sinks: *js_sql_sinks
+
+  - id: js-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data reaches a command line, so a caller can run commands on the server.
+    metadata:
+      title: Operating system command built from request data
+      severity: critical
+      confidence: high
+      cwe: ["CWE-78"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use execFile or spawn with an argument list and no shell, and accept only expected values.
+    mode: taint
+    pattern-sources: *js_sources
+    pattern-sanitizers: *js_numbers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($CMD, ...)
+              - pattern: child_process.execSync($CMD, ...)
+              - pattern: child_process.spawn($CMD, ...)
+              - pattern: child_process.spawnSync($CMD, ...)
+              - pattern: execSync($CMD, ...)
+              - patterns:
+                  - pattern: $RUN($CMD, ...)
+                  - metavariable-regex:
+                      metavariable: $RUN
+                      regex: ^(exec|execSync|spawn|spawnSync)$
+              - patterns:
+                  - pattern: $CP.$RUN($CMD, ...)
+                  - metavariable-regex:
+                      metavariable: $CP
+                      regex: ^(cp|childProcess|child_process)$
+                  - metavariable-regex:
+                      metavariable: $RUN
+                      regex: ^(exec|execSync|spawn|spawnSync)$
+          - focus-metavariable: $CMD
+
+  - id: js-code-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Data from the request or page address is run as JavaScript.
+    metadata:
+      title: Outside data executed as code
+      severity: critical
+      confidence: high
+      cwe: ["CWE-95"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Remove the dynamic code. Use JSON.parse for data and explicit logic for behaviour.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|body|params|headers|cookies)$
+      - pattern: location.hash
+      - pattern: location.search
+      - pattern: location.href
+      - pattern: window.location.$ANY
+      - pattern: document.URL
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: vm.runInNewContext(...)
+      - pattern: vm.runInThisContext(...)
+      - pattern: vm.runInContext(...)
+      - pattern: new vm.Script(...)
+
+  - id: js-eval-dynamic
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Code that is not a fixed string is executed.
+    metadata:
+      title: Dynamic code execution
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-95"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Replace eval with explicit logic, or JSON.parse for data.
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE)
+          - pattern: new Function(..., $CODE)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+
+  - id: js-ssrf
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: The server fetches an address taken from the request, which can expose internal services.
+    metadata:
+      title: Server fetches a URL from the request
+      severity: high
+      confidence: medium
+      cwe: ["CWE-918"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      fix: Choose the destination from a fixed list of hosts and refuse private addresses and redirects.
+    mode: taint
+    pattern-sources: *js_sources
+    pattern-sanitizers: *js_numbers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: axios.$VERB($URL, ...)
+              - pattern: "axios({..., url: $URL, ...})"
+              - pattern: got($URL, ...)
+              - pattern: got.$VERB($URL, ...)
+              - pattern: http.get($URL, ...)
+              - pattern: https.get($URL, ...)
+              - pattern: http.request($URL, ...)
+              - pattern: https.request($URL, ...)
+          - focus-metavariable: $URL
+
+  - id: js-path-traversal
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A file path includes request data, so a caller can reach files outside the intended directory.
+    metadata:
+      title: File path built from request data
+      severity: high
+      confidence: medium
+      cwe: ["CWE-22"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      fix: Look the file up by an id, or resolve the path and check that it stays inside the allowed directory.
+    mode: taint
+    pattern-sources: *js_sources
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.$OPERATION($PATH, ...)
+              - pattern: fs.promises.$OPERATION($PATH, ...)
+              - pattern: fsPromises.$OPERATION($PATH, ...)
+              - pattern: $RES.sendFile($PATH, ...)
+              - pattern: $RES.download($PATH, ...)
+          - focus-metavariable: $PATH

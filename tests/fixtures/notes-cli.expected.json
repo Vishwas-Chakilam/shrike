@@ -1,0 +1,9 @@
+{
+  "must": [
+    {"name": "Traceback when the argument is not a number", "category": ["FUNCTIONAL"], "file": "notes/cli.py", "text": "unhandled error \\(ValueError"}
+  ],
+  "allowed": [],
+  "must_not": [
+    {"name": "Help, version, unknown flag and no argument are handled", "text": "cli-(help|version|unknown|empty)"}
+  ]
+}

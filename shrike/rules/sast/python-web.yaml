@@ -1,0 +1,202 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: py-template-injection
+    languages: [python]
+    severity: ERROR
+    message: Request data is used as a template, which lets a caller evaluate expressions on the server.
+    metadata:
+      title: Template built from request data
+      severity: high
+      confidence: high
+      cwe: ["CWE-1336"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use a fixed template and pass the data as template variables.
+    mode: taint
+    pattern-sources: &py_sources
+      - pattern: flask.request.$ANY
+      - patterns:
+          - pattern: request.$PART
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(args|form|values|json|data|cookies|headers|files|GET|POST|COOKIES|META|body|query_params|path_params|get_json|get_data)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG, ...): ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG: $TYPE, ...): ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG: $TYPE = $DEFAULT, ...): ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|websocket)$
+          - metavariable-regex:
+              metavariable: $ARG
+              regex: ^(?!(self|request|db|session|current_user|user)$)
+          - focus-metavariable: $ARG
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: flask.render_template_string($TEMPLATE, ...)
+              - pattern: jinja2.Template($TEMPLATE, ...)
+              - pattern: $ENV.from_string($TEMPLATE, ...)
+          - focus-metavariable: $TEMPLATE
+
+  - id: py-xss
+    languages: [python]
+    severity: ERROR
+    message: Request data is sent to the browser as HTML without escaping, so a link can run script in it.
+    metadata:
+      title: Request data returned as unescaped HTML
+      severity: high
+      confidence: medium
+      cwe: ["CWE-79"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Render an auto-escaping template, or escape the value for the place it appears in.
+    mode: taint
+    pattern-sources: *py_sources
+    pattern-sanitizers:
+      - pattern: html.escape(...)
+      - pattern: markupsafe.escape(...)
+      - pattern: flask.escape(...)
+      - pattern: django.utils.html.escape(...)
+      - pattern: bleach.clean(...)
+      - pattern: int(...)
+      - pattern: json.dumps(...)
+      - pattern: flask.jsonify(...)
+      - pattern: flask.render_template(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: markupsafe.Markup($HTML)
+              - pattern: flask.Markup($HTML)
+              - pattern: django.utils.safestring.mark_safe($HTML)
+              - pattern: flask.make_response($HTML, ...)
+              - pattern: django.http.HttpResponse($HTML)
+              - pattern: fastapi.responses.HTMLResponse($HTML, ...)
+              - pattern: starlette.responses.HTMLResponse($HTML, ...)
+          - focus-metavariable: $HTML
+      - patterns:
+          - pattern-inside: |
+              @$APP.route(...)
+              def $HANDLER(...): ...
+          - pattern-either:
+              - pattern: return f"...{$VALUE}..."
+              - pattern: return $VALUE + $REST
+              - pattern: return $REST + $VALUE
+              - pattern: return "$TEXT" % $VALUE
+              - pattern: return "$TEXT".format(..., $VALUE, ...)
+          - focus-metavariable: $VALUE
+
+  - id: py-ssrf
+    languages: [python]
+    severity: ERROR
+    message: The server fetches an address taken from the request, which can expose internal services.
+    metadata:
+      title: Server fetches a URL from the request
+      severity: high
+      confidence: medium
+      cwe: ["CWE-918"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      fix: Choose the destination from a fixed list of hosts and refuse private addresses and redirects.
+    mode: taint
+    pattern-sources: *py_sources
+    pattern-sanitizers:
+      - pattern: int(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$VERB($URL, ...)
+              - pattern: requests.$VERB(..., url=$URL, ...)
+              - pattern: requests.request($METHOD, $URL, ...)
+              - pattern: httpx.$VERB($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urllib.request.Request($URL, ...)
+              - pattern: urllib.request.urlretrieve($URL, ...)
+          - focus-metavariable: $URL
+
+  - id: py-path-traversal
+    languages: [python]
+    severity: ERROR
+    message: A file path includes request data, so a caller can reach files outside the intended directory.
+    metadata:
+      title: File path built from request data
+      severity: high
+      confidence: medium
+      cwe: ["CWE-22"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      fix: Look the file up by an id, or resolve the path and check that it stays inside the allowed directory.
+    mode: taint
+    pattern-sources: *py_sources
+    pattern-sanitizers:
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: os.path.basename(...)
+      - pattern: int(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($PATH, ...)
+              - pattern: flask.send_file($PATH, ...)
+              - pattern: fastapi.responses.FileResponse($PATH, ...)
+              - pattern: starlette.responses.FileResponse($PATH, ...)
+              - pattern: django.http.FileResponse($PATH, ...)
+              - pattern: os.remove($PATH)
+              - pattern: os.unlink($PATH)
+              - pattern: os.listdir($PATH)
+              - pattern: shutil.rmtree($PATH, ...)
+              - pattern: pathlib.Path($PATH, ...).$READ(...)
+          - focus-metavariable: $PATH
+
+  - id: py-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: This format can create any object while loading, so crafted data runs code.
+    metadata:
+      title: Unsafe deserialization of request data
+      severity: critical
+      confidence: high
+      cwe: ["CWE-502"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      fix: Use JSON, or another format that only carries data, and validate the result.
+    mode: taint
+    pattern-sources: *py_sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads($DATA, ...)
+              - pattern: pickle.load($DATA, ...)
+              - pattern: pickle.Unpickler($DATA, ...)
+              - pattern: dill.loads($DATA, ...)
+              - pattern: dill.load($DATA, ...)
+              - pattern: cloudpickle.loads($DATA, ...)
+              - pattern: marshal.loads($DATA, ...)
+              - pattern: jsonpickle.decode($DATA, ...)
+              - pattern: yaml.unsafe_load($DATA)
+              - pattern: yaml.load($DATA, ..., Loader=yaml.Loader, ...)
+              - pattern: yaml.load($DATA, ..., Loader=yaml.UnsafeLoader, ...)
+          - focus-metavariable: $DATA
+
+  - id: py-pickle-use
+    languages: [python]
+    severity: WARNING
+    message: Loading a pickle runs code chosen by whoever wrote it. This is only safe for data nobody else can change.
+    metadata:
+      title: Data loaded with pickle or similar
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-502"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      fix: Use JSON where possible, or verify a signature before loading.
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: pickle.Unpickler(...)
+      - pattern: dill.loads(...)
+      - pattern: dill.load(...)
+      - pattern: cloudpickle.loads(...)
+      - pattern: marshal.loads(...)
+      - pattern: jsonpickle.decode(...)
+      - pattern: shelve.open(...)

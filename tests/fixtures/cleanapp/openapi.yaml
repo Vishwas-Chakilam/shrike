@@ -1,0 +1,75 @@
+openapi: 3.0.3
+info: {title: Reading list, version: "1.0"}
+servers: [{url: /}]
+components:
+  schemas:
+    Book:
+      type: object
+      required: [id, title, pages]
+      properties: {id: {type: integer}, title: {type: string}, pages: {type: integer}}
+    NewBook:
+      type: object
+      required: [title, pages]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        pages: {type: integer, minimum: 1, maximum: 10000}
+    Error:
+      type: object
+      required: [error]
+      properties: {error: {type: string}}
+  responses:
+    Problem:
+      description: The request was refused
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Page:
+      description: A page
+      content: {text/html: {schema: {type: string}}}
+paths:
+  /:
+    get: {summary: Home page, responses: {"200": {$ref: "#/components/responses/Page"}}}
+  /books:
+    get:
+      summary: Books page
+      parameters: [{name: q, in: query, schema: {type: string}}]
+      responses: {"200": {$ref: "#/components/responses/Page"}}
+  /health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Running
+          content: {application/json: {schema: {type: object, properties: {status: {type: string}}}}}
+  /api/today:
+    get:
+      summary: The server's date
+      responses:
+        "200":
+          description: The date in UTC
+          content: {application/json: {schema: {type: object, properties: {date: {type: string}}}}}
+  /api/books:
+    get:
+      summary: Search books
+      parameters: [{name: q, in: query, schema: {type: string}}]
+      responses:
+        "200":
+          description: Matching books
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Book"}}}}
+    post:
+      summary: Add a book
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewBook"}}}
+      responses:
+        "201":
+          description: Added
+          content: {application/json: {schema: {$ref: "#/components/schemas/Book"}}}
+        "400": {$ref: "#/components/responses/Problem"}
+  /api/books/{number}:
+    get:
+      summary: One book
+      parameters: [{name: number, in: path, required: true, schema: {type: integer}}]
+      responses:
+        "200":
+          description: The book
+          content: {application/json: {schema: {$ref: "#/components/schemas/Book"}}}
+        "404": {$ref: "#/components/responses/Problem"}

@@ -1,0 +1,140 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: go-weak-hash
+    languages: [go]
+    severity: WARNING
+    message: MD5 and SHA-1 can be forged and are far too fast for passwords.
+    metadata:
+      title: Weak hash function
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-328"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use SHA-256 for integrity and Argon2, scrypt or bcrypt for passwords.
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+
+  - id: go-weak-cipher
+    languages: [go]
+    severity: ERROR
+    message: This cipher does not keep data confidential.
+    metadata:
+      title: Broken cipher or mode
+      severity: high
+      confidence: high
+      cwe: ["CWE-327"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use AES-GCM through cipher.NewGCM with a fresh nonce.
+    pattern-either:
+      - pattern: des.NewCipher(...)
+      - pattern: des.NewTripleDESCipher(...)
+      - pattern: rc4.NewCipher(...)
+
+  - id: go-insecure-random
+    languages: [go]
+    severity: WARNING
+    message: math/rand is predictable, so an attacker can guess the value.
+    metadata:
+      title: Secret made with a predictable random generator
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-338"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use crypto/rand.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              import "math/rand"
+              ...
+          - pattern-inside: |
+              import "math/rand/v2"
+              ...
+      - pattern-either:
+          - pattern: $NAME := <... rand.$FUNCTION(...) ...>
+          - pattern: $NAME = <... rand.$FUNCTION(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|password|passwd|otp|nonce|session_?id|api_?key|csrf).*
+
+  - id: go-jwt-not-verified
+    languages: [go]
+    severity: ERROR
+    message: The token's signature is not checked, so anyone can write their own claims.
+    metadata:
+      title: JWT accepted without verifying its signature
+      severity: high
+      confidence: high
+      cwe: ["CWE-347"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use ParseWithClaims with a key function and jwt.WithValidMethods.
+    pattern-either:
+      - pattern: $PARSER.ParseUnverified(...)
+      - pattern: jwt.UnsafeAllowNoneSignatureType
+      - pattern: jwt.SigningMethodNone
+
+  - id: go-debug-enabled
+    languages: [go]
+    severity: WARNING
+    message: Debug output or profiling endpoints reveal how the server works and what it holds in memory.
+    metadata:
+      title: Debug mode is enabled
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-489"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: Use release mode, and serve net/http/pprof only on a private address.
+    pattern-either:
+      - pattern: gin.SetMode(gin.DebugMode)
+      - pattern: import _ "net/http/pprof"
+
+  - id: go-permissive-cors
+    languages: [go]
+    severity: WARNING
+    message: Any website can call this API from a visitor's browser and read the answer.
+    metadata:
+      title: CORS allows every origin
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-942"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: List the exact origins that need access. Never combine a wildcard with credentials.
+    pattern-either:
+      - pattern: $W.Header().Set("Access-Control-Allow-Origin", "*")
+      - pattern: $W.Header().Add("Access-Control-Allow-Origin", "*")
+      - pattern: $C.Header("Access-Control-Allow-Origin", "*")
+      - pattern: "cors.Config{..., AllowAllOrigins: true, ...}"
+      - pattern: 'cors.Config{..., AllowOrigins: []string{..., "*", ...}, ...}'
+      - pattern: 'cors.Options{..., AllowedOrigins: []string{..., "*", ...}, ...}'
+      - pattern: cors.AllowAll()
+
+  - id: go-insecure-cookie
+    languages: [go]
+    severity: WARNING
+    message: The cookie can be sent over plain HTTP or read by script in the page.
+    metadata:
+      title: Cookie without Secure or HttpOnly
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-614", "CWE-1004"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: "Set Secure: true, HttpOnly: true and a SameSite mode."
+    patterns:
+      - pattern: "http.Cookie{..., Value: $VALUE, ...}"
+      - pattern-not: "http.Cookie{..., Secure: true, ..., HttpOnly: true, ...}"
+      - pattern-not: "http.Cookie{..., HttpOnly: true, ..., Secure: true, ...}"
+
+  - id: go-tls-not-verified
+    languages: [go]
+    severity: ERROR
+    message: Certificates are not checked, so anyone on the network path can read and change the traffic.
+    metadata:
+      title: TLS certificate verification is disabled
+      severity: high
+      confidence: high
+      cwe: ["CWE-295"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Keep verification on and add your own certificate authority to RootCAs if you need one.
+    pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"

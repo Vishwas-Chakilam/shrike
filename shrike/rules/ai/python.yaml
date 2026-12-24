@@ -1,0 +1,204 @@
+# Written for Shrike from the OWASP Top 10 for LLM Applications (2025) risk descriptions.
+rules:
+  - id: ai-py-untrusted-system-prompt
+    languages: [python]
+    severity: ERROR
+    message: Request data is placed in the system prompt, so a user can give the model instructions with the application's authority.
+    metadata:
+      title: Untrusted input in a system prompt
+      severity: high
+      confidence: medium
+      cwe: ["CWE-1427"]
+      owasp: ["LLM01:2025 - Prompt Injection"]
+      fix: Keep the system prompt constant. Send user text in a separate user message and treat the reply as untrusted.
+    mode: taint
+    pattern-sources: &ai_py_input
+      - pattern: flask.request.$ANY
+      - pattern: input(...)
+      - patterns:
+          - pattern: request.$PART
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(args|form|values|json|data|cookies|headers|GET|POST|body|query_params|get_json)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG, ...): ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG: $TYPE, ...): ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|websocket)$
+          - metavariable-regex:
+              metavariable: $ARG
+              regex: ^(?!(self|request|db|session|current_user|user)$)
+          - focus-metavariable: $ARG
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: '{..., "role": "system", ..., "content": $PROMPT, ...}'
+              - pattern: '{..., "role": "developer", ..., "content": $PROMPT, ...}'
+              - pattern: SystemMessage($PROMPT, ...)
+              - pattern: SystemMessage(..., content=$PROMPT, ...)
+              - pattern: $CLIENT.messages.create(..., system=$PROMPT, ...)
+              - pattern: $CLIENT.messages.stream(..., system=$PROMPT, ...)
+              - pattern: $CLIENT.responses.create(..., instructions=$PROMPT, ...)
+              - pattern: Agent(..., instructions=$PROMPT, ...)
+              - pattern: Agent(..., system_prompt=$PROMPT, ...)
+          - focus-metavariable: $PROMPT
+
+  - id: ai-py-output-to-code
+    languages: [python]
+    severity: ERROR
+    message: Text written by a model is run as code. Anyone who can influence the prompt can run code here.
+    metadata:
+      title: Model output executed as code
+      severity: critical
+      confidence: high
+      cwe: ["CWE-94"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Do not execute model output. Ask for structured data, validate it and map it to fixed operations.
+    mode: taint
+    pattern-sources: &ai_py_output
+      - pattern: $CLIENT.chat.completions.create(...)
+      - pattern: $CLIENT.responses.create(...)
+      - pattern: $CLIENT.messages.create(...)
+      - pattern: $MODEL.generate_content(...)
+      - pattern: litellm.completion(...)
+      - pattern: ollama.chat(...)
+      - pattern: ollama.generate(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $MODEL.invoke(...)
+              - pattern: $MODEL.ainvoke(...)
+              - pattern: $MODEL.predict(...)
+          - metavariable-regex:
+              metavariable: $MODEL
+              regex: (?i).*(llm|chain|chat|model|agent).*
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: compile(...)
+
+  - id: ai-py-output-to-shell
+    languages: [python]
+    severity: ERROR
+    message: Text written by a model reaches a command line. Anyone who can influence the prompt can run commands here.
+    metadata:
+      title: Model output run as a command
+      severity: critical
+      confidence: high
+      cwe: ["CWE-78"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Let the model choose from a fixed list of commands, and validate every argument.
+    mode: taint
+    pattern-sources: *ai_py_output
+    pattern-sinks:
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: subprocess.$RUN(...)
+
+  - id: ai-py-output-to-sql
+    languages: [python]
+    severity: ERROR
+    message: SQL written by a model is run directly, so a prompt can read or change any data this account can reach.
+    metadata:
+      title: Model output run as SQL
+      severity: high
+      confidence: high
+      cwe: ["CWE-89"]
+      owasp: ["LLM05:2025 - Improper Output Handling"]
+      fix: Let the model fill in values for fixed queries, or use a read-only account limited to safe views.
+    mode: taint
+    pattern-sources: *ai_py_output
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.execute($SQL, ...)
+              - pattern: $DB.executescript($SQL, ...)
+              - pattern: $DB.raw($SQL, ...)
+              - pattern: sqlalchemy.text($SQL)
+          - focus-metavariable: $SQL
+
+  - id: ai-py-unrestricted-tool
+    languages: [python]
+    severity: WARNING
+    message: The agent has a tool that can run anything. A prompt injection would then control this machine.
+    metadata:
+      title: Agent tool without limits
+      severity: high
+      confidence: medium
+      cwe: ["CWE-250"]
+      owasp: ["LLM06:2025 - Excessive Agency"]
+      fix: Give the agent narrow tools with validated arguments, run code only in a sandbox, and ask a person before risky actions.
+    pattern-either:
+      - pattern: ShellTool(...)
+      - pattern: PythonREPLTool(...)
+      - pattern: PythonAstREPLTool(...)
+      - pattern: $FACTORY(..., allow_dangerous_code=True, ...)
+      - pattern: $FACTORY(..., allow_dangerous_requests=True, ...)
+      - pattern: 'load_tools([..., "terminal", ...], ...)'
+      - pattern: 'load_tools([..., "python_repl", ...], ...)'
+      - pattern: '$FACTORY(..., code_execution_config={..., "use_docker": False, ...}, ...)'
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @tool
+                  def $TOOL(...): ...
+              - pattern-inside: |
+                  @tool(...)
+                  def $TOOL(...): ...
+              - pattern-inside: |
+                  @function_tool
+                  def $TOOL(...): ...
+              - pattern-inside: |
+                  @$SERVER.tool(...)
+                  def $TOOL(...): ...
+          - pattern-either:
+              - pattern: os.system($COMMAND)
+              - pattern: subprocess.$RUN(..., shell=True, ...)
+              - pattern: eval($COMMAND, ...)
+              - pattern: exec($COMMAND, ...)
+
+  - id: ai-py-secret-in-prompt
+    languages: [python]
+    severity: WARNING
+    message: A prompt contains a credential. Users can often get a model to repeat its instructions.
+    metadata:
+      title: Credential written into a prompt
+      severity: high
+      confidence: medium
+      cwe: ["CWE-798"]
+      owasp: ["LLM07:2025 - System Prompt Leakage"]
+      fix: Remove the credential, replace it, and let application code use it outside the model's view.
+    patterns:
+      - pattern-either:
+          - pattern: '{..., "role": "system", ..., "content": "$TEXT", ...}'
+          - pattern: '{..., "role": "developer", ..., "content": "$TEXT", ...}'
+          - pattern: SystemMessage("$TEXT", ...)
+          - pattern: SystemMessage(..., content="$TEXT", ...)
+          - pattern: $CLIENT.messages.create(..., system="$TEXT", ...)
+          - pattern: $CLIENT.responses.create(..., instructions="$TEXT", ...)
+          - patterns:
+              - pattern: $NAME = "$TEXT"
+              - metavariable-regex:
+                  metavariable: $NAME
+                  regex: (?i).*prompt.*
+      - metavariable-regex:
+          metavariable: $TEXT
+          regex: (?is).*\b(password|passphrase|api[ _-]?key|secret|access[ _-]?token)\b\s*(is|:|=)\s*['"]?[^\s'"{]*[0-9][^\s'"{]*
+
+  - id: ai-py-remote-model-code
+    languages: [python]
+    severity: WARNING
+    message: Loading this model also runs Python code from its repository.
+    metadata:
+      title: Model repository code is trusted
+      severity: medium
+      confidence: high
+      cwe: ["CWE-829"]
+      owasp: ["LLM03:2025 - Supply Chain"]
+      fix: Use a model that needs no custom code, or pin a revision you have reviewed.
+    pattern: $LOADER(..., trust_remote_code=True, ...)

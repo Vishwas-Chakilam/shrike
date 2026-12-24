@@ -1,0 +1,188 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: js-dom-xss
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Text from the page address is inserted as HTML, so a link can run script in the page.
+    metadata:
+      title: Page address written into HTML
+      severity: high
+      confidence: high
+      cwe: ["CWE-79"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use textContent, or sanitize the HTML with a maintained library such as DOMPurify.
+    mode: taint
+    pattern-sources:
+      - pattern: location.hash
+      - pattern: location.search
+      - pattern: location.href
+      - pattern: window.location.$ANY
+      - pattern: document.URL
+      - pattern: document.referrer
+    pattern-sanitizers: &js_html_clean
+      - pattern: DOMPurify.sanitize(...)
+      - pattern: sanitizeHtml(...)
+      - pattern: escapeHtml(...)
+      - pattern: encodeURIComponent(...)
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $NODE.innerHTML = $HTML
+              - pattern: $NODE.innerHTML += $HTML
+              - pattern: $NODE.outerHTML = $HTML
+              - pattern: $NODE.insertAdjacentHTML($WHERE, $HTML)
+              - pattern: document.write(..., $HTML, ...)
+              - pattern: document.writeln(..., $HTML, ...)
+          - focus-metavariable: $HTML
+
+  - id: js-raw-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: HTML that is not constant is inserted without cleaning. If a user can influence it, this is XSS.
+    metadata:
+      title: React component renders raw HTML
+      severity: medium
+      confidence: low
+      cwe: ["CWE-79"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Render the value as text, or sanitize it with a maintained library such as DOMPurify.
+    patterns:
+      - pattern: <$TAG ... dangerouslySetInnerHTML={{__html:$HTML}} />
+      - pattern-not: <$TAG ... dangerouslySetInnerHTML={{__html:"..."}} />
+      - pattern-not: <$TAG ... dangerouslySetInnerHTML={{__html:DOMPurify.sanitize(...)}} />
+      - pattern-not: <$TAG ... dangerouslySetInnerHTML={{__html:sanitizeHtml(...)}} />
+
+  - id: js-reflected-xss
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data is sent to the browser as HTML without escaping, so a link can run script in it.
+    metadata:
+      title: Request data returned as unescaped HTML
+      severity: high
+      confidence: medium
+      cwe: ["CWE-79"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Render an auto-escaping template, escape the value, or return JSON.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|body|params|headers|cookies|url|originalUrl)$
+    pattern-sanitizers: *js_html_clean
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.send($HTML)
+              - pattern: $RES.write($HTML, ...)
+              - pattern: $RES.end($HTML, ...)
+              - pattern: $RES.status(...).send($HTML)
+          - metavariable-regex:
+              metavariable: $RES
+              regex: ^(res|response|reply)$
+          - pattern-not: "$RES.send({...})"
+          - pattern-not: "$RES.status(...).send({...})"
+          - focus-metavariable: $HTML
+
+  - id: js-weak-hash
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: MD5 and SHA-1 can be forged and are far too fast for passwords.
+    metadata:
+      title: Weak hash function
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-328"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use SHA-256 for integrity and Argon2, scrypt or bcrypt for passwords.
+    patterns:
+      - pattern-either:
+          - pattern: $CRYPTO.createHash("$NAME")
+          - pattern: createHash("$NAME")
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^(md4|md5|sha-?1)$
+
+  - id: js-weak-cipher
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: This cipher or mode does not keep data confidential.
+    metadata:
+      title: Broken cipher or mode
+      severity: high
+      confidence: high
+      cwe: ["CWE-327"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use createCipheriv with aes-256-gcm and a fresh nonce.
+    pattern-either:
+      - pattern: crypto.createCipher(...)
+      - pattern: crypto.createDecipher(...)
+      - patterns:
+          - pattern: crypto.createCipheriv("$NAME", ...)
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i)^(des|rc2|rc4|bf|.*-ecb$)
+
+  - id: js-insecure-random
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Math.random is predictable, so an attacker can guess the value.
+    metadata:
+      title: Secret made with a predictable random generator
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-338"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use crypto.randomBytes or crypto.randomUUID.
+    patterns:
+      - pattern: $NAME = <... Math.random() ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|password|passwd|otp|nonce|session_?id|api_?key|csrf).*
+
+  - id: js-unsafe-deserialization
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: This library can rebuild functions while loading, so crafted data runs code.
+    metadata:
+      title: Unsafe deserialization
+      severity: high
+      confidence: high
+      cwe: ["CWE-502"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      fix: Use JSON.parse and validate the result.
+    pattern-either:
+      - patterns:
+          - pattern-inside: |
+              $LIB = require("node-serialize")
+              ...
+          - pattern: $LIB.unserialize(...)
+      - patterns:
+          - pattern-inside: |
+              import $LIB from "node-serialize"
+              ...
+          - pattern: $LIB.unserialize(...)
+
+  - id: js-jwt-not-verified
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: The token's signature is not checked, so anyone can write their own claims.
+    metadata:
+      title: JWT accepted without verifying its signature
+      severity: high
+      confidence: medium
+      cwe: ["CWE-347"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Call jwt.verify with a key and an explicit list of allowed algorithms.
+    pattern-either:
+      - pattern: 'jwt.verify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...}, ...)'
+      - pattern: 'jwt.sign($DATA, $KEY, {..., algorithm: "none", ...}, ...)'
+      - pattern: jwt.verify($TOKEN, "", ...)
+      - pattern: jwt.verify($TOKEN, null, ...)
+      - pattern: jwt.decode(...)

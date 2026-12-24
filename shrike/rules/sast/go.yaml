@@ -1,0 +1,221 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: go-sql-injection
+    languages: [go]
+    severity: ERROR
+    message: Request data becomes part of the SQL text, so a caller can change what the query does.
+    metadata:
+      title: SQL query built from request data
+      severity: high
+      confidence: high
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Keep the SQL constant and pass values as query arguments.
+    mode: taint
+    pattern-sources: &go_sources
+      - patterns:
+          - pattern: "($R : *http.Request).$PART"
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(URL|Body|Header|Form|PostForm|RequestURI|Host)$
+      - pattern: "($R : *http.Request).FormValue(...)"
+      - pattern: "($R : *http.Request).PostFormValue(...)"
+      - pattern: "($R : *http.Request).PathValue(...)"
+      - pattern: "($R : *http.Request).Cookie(...)"
+      - pattern: mux.Vars(...)
+      - pattern: chi.URLParam(...)
+      - patterns:
+          - pattern: "($C : *gin.Context).$GET(...)"
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader|Cookie|GetRawData)$
+    pattern-sanitizers: &go_numbers
+      - pattern: strconv.Atoi(...)
+      - pattern: strconv.ParseInt(...)
+      - pattern: uuid.Parse(...)
+    pattern-sinks: &go_sql_sinks
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.Query($SQL, ...)
+              - pattern: $DB.QueryRow($SQL, ...)
+              - pattern: $DB.Exec($SQL, ...)
+              - pattern: $DB.Prepare($SQL)
+              - pattern: $DB.QueryContext($CTX, $SQL, ...)
+              - pattern: $DB.QueryRowContext($CTX, $SQL, ...)
+              - pattern: $DB.ExecContext($CTX, $SQL, ...)
+              - pattern: $DB.Raw($SQL, ...)
+          - focus-metavariable: $SQL
+
+  - id: go-sql-string-building
+    languages: [go]
+    severity: WARNING
+    message: SQL is assembled from strings at run time. If any part comes from outside, this is SQL injection.
+    metadata:
+      title: SQL query assembled from strings
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Keep the SQL constant and pass values as query arguments. Check names against a fixed list.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: '"$TEXT" + $VALUE'
+              - pattern: fmt.Sprintf("$TEXT", $VALUE, ...)
+          - metavariable-regex:
+              metavariable: $TEXT
+              regex: (?i)^\s*(select|insert|update|delete|drop|alter|create|with)\s
+    pattern-sinks: *go_sql_sinks
+
+  - id: go-command-injection
+    languages: [go]
+    severity: ERROR
+    message: Request data chooses the program or the shell command that runs on the server.
+    metadata:
+      title: Operating system command built from request data
+      severity: critical
+      confidence: high
+      cwe: ["CWE-78"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Run a fixed program without a shell and accept only expected arguments.
+    mode: taint
+    pattern-sources: *go_sources
+    pattern-sanitizers: *go_numbers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: exec.Command($CMD, ...)
+              - pattern: exec.CommandContext($CTX, $CMD, ...)
+              - pattern: exec.Command("sh", "-c", $CMD)
+              - pattern: exec.Command("/bin/sh", "-c", $CMD)
+              - pattern: exec.Command("bash", "-c", $CMD)
+              - pattern: exec.Command("/bin/bash", "-c", $CMD)
+              - pattern: exec.CommandContext($CTX, "sh", "-c", $CMD)
+              - pattern: exec.CommandContext($CTX, "bash", "-c", $CMD)
+          - focus-metavariable: $CMD
+
+  - id: go-code-injection
+    languages: [go]
+    severity: ERROR
+    message: Request data is run as a script or parsed as a template.
+    metadata:
+      title: Request data executed as code
+      severity: high
+      confidence: medium
+      cwe: ["CWE-94"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use fixed scripts and templates, and pass the data to them as values.
+    mode: taint
+    pattern-sources: *go_sources
+    pattern-sinks:
+      - pattern: "($VM : *goja.Runtime).RunString(...)"
+      - pattern: "($VM : *otto.Otto).Run(...)"
+      - pattern: template.New(...).Parse(...)
+
+  - id: go-xss
+    languages: [go]
+    severity: ERROR
+    message: Request data is written to the page without escaping, so a link can run script in it.
+    metadata:
+      title: Request data returned as unescaped HTML
+      severity: high
+      confidence: medium
+      cwe: ["CWE-79"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Render with html/template, or escape the value with html.EscapeString.
+    mode: taint
+    pattern-sources: *go_sources
+    pattern-sanitizers:
+      - pattern: html.EscapeString(...)
+      - pattern: template.HTMLEscapeString(...)
+      - pattern: url.QueryEscape(...)
+      - pattern: strconv.Atoi(...)
+      - pattern: json.Marshal(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: fmt.Fprintf($W, $FORMAT, ..., $HTML, ...)
+                      - pattern: fmt.Fprint($W, ..., $HTML, ...)
+                      - pattern: fmt.Fprintln($W, ..., $HTML, ...)
+                      - pattern: io.WriteString($W, $HTML)
+                  - metavariable-regex:
+                      metavariable: $W
+                      regex: (?i)^(w|rw|res|resp|response|writer|responseWriter)$
+              - pattern: "($W : http.ResponseWriter).Write($HTML)"
+              - pattern: template.HTML($HTML)
+              - pattern: template.JS($HTML)
+          - focus-metavariable: $HTML
+
+  - id: go-ssrf
+    languages: [go]
+    severity: ERROR
+    message: The server fetches an address taken from the request, which can expose internal services.
+    metadata:
+      title: Server fetches a URL from the request
+      severity: high
+      confidence: medium
+      cwe: ["CWE-918"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      fix: Choose the destination from a fixed list of hosts and refuse private addresses and redirects.
+    mode: taint
+    pattern-sources: *go_sources
+    pattern-sanitizers: *go_numbers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Get($URL)
+              - pattern: http.Head($URL)
+              - pattern: http.Post($URL, ...)
+              - pattern: http.PostForm($URL, ...)
+              - pattern: http.NewRequest($METHOD, $URL, ...)
+              - pattern: http.NewRequestWithContext($CTX, $METHOD, $URL, ...)
+          - focus-metavariable: $URL
+
+  - id: go-path-traversal
+    languages: [go]
+    severity: ERROR
+    message: A file path includes request data, so a caller can reach files outside the intended directory.
+    metadata:
+      title: File path built from request data
+      severity: high
+      confidence: medium
+      cwe: ["CWE-22"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      fix: Open files through os.Root, or clean the path and check that it stays inside the allowed directory.
+    mode: taint
+    pattern-sources: *go_sources
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+      - pattern: path.Base(...)
+      - pattern: strconv.Atoi(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.Open($PATH)
+              - pattern: os.OpenFile($PATH, ...)
+              - pattern: os.Create($PATH)
+              - pattern: os.ReadFile($PATH)
+              - pattern: os.WriteFile($PATH, ...)
+              - pattern: os.Remove($PATH)
+              - pattern: ioutil.ReadFile($PATH)
+              - pattern: http.ServeFile($W, $R, $PATH)
+          - focus-metavariable: $PATH
+
+  - id: go-unsafe-deserialization
+    languages: [go]
+    severity: WARNING
+    message: The gob format is not hardened against hostile input, so a crafted request can exhaust the server.
+    metadata:
+      title: Untrusted data decoded with gob
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-502"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      fix: Use JSON with fixed types and limit the size of the request body.
+    mode: taint
+    pattern-sources: *go_sources
+    pattern-sinks:
+      - pattern: gob.NewDecoder(...)

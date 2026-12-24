@@ -1,0 +1,186 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: java-sql-injection
+    languages: [java]
+    severity: ERROR
+    message: Request data becomes part of the SQL text, so a caller can change what the query does.
+    metadata:
+      title: SQL query built from request data
+      severity: high
+      confidence: high
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use a PreparedStatement with constant SQL and bind the values.
+    mode: taint
+    pattern-sources: &java_sources
+      - patterns:
+          - pattern: $REQ.$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getHeader|getQueryString|getCookies|getInputStream|getReader|getPathInfo)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: "$RETURN $METHOD(..., @RequestParam $TYPE $ARG, ...) { ... }"
+              - pattern-inside: "$RETURN $METHOD(..., @RequestParam(...) $TYPE $ARG, ...) { ... }"
+              - pattern-inside: "$RETURN $METHOD(..., @PathVariable $TYPE $ARG, ...) { ... }"
+              - pattern-inside: "$RETURN $METHOD(..., @PathVariable(...) $TYPE $ARG, ...) { ... }"
+              - pattern-inside: "$RETURN $METHOD(..., @RequestBody $TYPE $ARG, ...) { ... }"
+              - pattern-inside: "$RETURN $METHOD(..., @RequestHeader(...) $TYPE $ARG, ...) { ... }"
+              - pattern-inside: "$RETURN $METHOD(..., @QueryParam(...) $TYPE $ARG, ...) { ... }"
+          - focus-metavariable: $ARG
+    pattern-sanitizers: &java_numbers
+      - pattern: Integer.parseInt(...)
+      - pattern: Long.parseLong(...)
+      - pattern: Integer.valueOf(...)
+      - pattern: Long.valueOf(...)
+      - pattern: UUID.fromString(...)
+    pattern-sinks: &java_sql_sinks
+      - patterns:
+          - pattern-either:
+              - pattern: "(java.sql.Statement $S).$RUN($SQL, ...)"
+              - pattern: $CONNECTION.prepareStatement($SQL, ...)
+              - pattern: $CONNECTION.createStatement(...).$RUN($SQL, ...)
+              - pattern: "(JdbcTemplate $J).$RUN($SQL, ...)"
+              - pattern: $MANAGER.createNativeQuery($SQL, ...)
+              - pattern: $MANAGER.createQuery($SQL, ...)
+              - pattern: $STATEMENT.executeQuery($SQL)
+              - pattern: $STATEMENT.executeUpdate($SQL)
+          - focus-metavariable: $SQL
+
+  - id: java-sql-string-building
+    languages: [java]
+    severity: WARNING
+    message: SQL is assembled from strings at run time. If any part comes from outside, this is SQL injection.
+    metadata:
+      title: SQL query assembled from strings
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use a PreparedStatement with constant SQL and bind the values.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: '"$TEXT" + $VALUE'
+              - pattern: String.format("$TEXT", ...)
+          - metavariable-regex:
+              metavariable: $TEXT
+              regex: (?i)^\s*(select|insert|update|delete|drop|alter|create|with)\s
+    pattern-sinks: *java_sql_sinks
+
+  - id: java-command-injection
+    languages: [java]
+    severity: ERROR
+    message: Request data reaches a command line, so a caller can run commands on the server.
+    metadata:
+      title: Operating system command built from request data
+      severity: critical
+      confidence: high
+      cwe: ["CWE-78"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Avoid starting processes. If you must, use a fixed program and accept only expected arguments.
+    mode: taint
+    pattern-sources: *java_sources
+    pattern-sanitizers: *java_numbers
+    pattern-sinks:
+      - pattern: Runtime.getRuntime().exec(...)
+      - pattern: "(Runtime $R).exec(...)"
+      - pattern: new ProcessBuilder(...)
+      - pattern: "(ProcessBuilder $B).command(...)"
+
+  - id: java-code-injection
+    languages: [java]
+    severity: ERROR
+    message: Request data is evaluated as an expression or script.
+    metadata:
+      title: Request data executed as code
+      severity: critical
+      confidence: high
+      cwe: ["CWE-94"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Do not evaluate text from a request. Map allowed operations to explicit code.
+    mode: taint
+    pattern-sources: *java_sources
+    pattern-sinks:
+      - pattern: "(ScriptEngine $E).eval(...)"
+      - pattern: "(GroovyShell $G).evaluate(...)"
+      - pattern: "(ExpressionParser $P).parseExpression(...)"
+      - pattern: "(SpelExpressionParser $P).parseExpression(...)"
+      - pattern: new SpelExpressionParser().parseExpression(...)
+
+  - id: java-xss
+    languages: [java]
+    severity: ERROR
+    message: Request data is written to the page without escaping, so a link can run script in it.
+    metadata:
+      title: Request data returned as unescaped HTML
+      severity: high
+      confidence: medium
+      cwe: ["CWE-79"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Escape the value for HTML, or render an auto-escaping template.
+    mode: taint
+    pattern-sources: *java_sources
+    pattern-sanitizers:
+      - pattern: HtmlUtils.htmlEscape(...)
+      - pattern: StringEscapeUtils.$ESCAPE(...)
+      - pattern: Encode.forHtml(...)
+      - pattern: Integer.parseInt(...)
+      - pattern: Long.parseLong(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RESPONSE.getWriter().$WRITE(..., $HTML, ...)
+              - pattern: $RESPONSE.getOutputStream().$WRITE(..., $HTML, ...)
+              - pattern: "(PrintWriter $W).$WRITE(..., $HTML, ...)"
+          - focus-metavariable: $HTML
+
+  - id: java-ssrf
+    languages: [java]
+    severity: ERROR
+    message: The server fetches an address taken from the request, which can expose internal services.
+    metadata:
+      title: Server fetches a URL from the request
+      severity: high
+      confidence: medium
+      cwe: ["CWE-918"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      fix: Choose the destination from a fixed list of hosts and refuse private addresses and redirects.
+    mode: taint
+    pattern-sources: *java_sources
+    pattern-sanitizers: *java_numbers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new URL($URL)
+              - pattern: URI.create($URL)
+              - pattern: "(RestTemplate $T).$CALL($URL, ...)"
+              - pattern: new HttpGet($URL)
+              - pattern: new HttpPost($URL)
+          - focus-metavariable: $URL
+
+  - id: java-path-traversal
+    languages: [java]
+    severity: ERROR
+    message: A file path includes request data, so a caller can reach files outside the intended directory.
+    metadata:
+      title: File path built from request data
+      severity: high
+      confidence: medium
+      cwe: ["CWE-22"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      fix: Look the file up by an id, or normalize the path and check that it stays inside the allowed directory.
+    mode: taint
+    pattern-sources: *java_sources
+    pattern-sanitizers:
+      - pattern: FilenameUtils.getName(...)
+      - pattern: Integer.parseInt(...)
+      - pattern: Long.parseLong(...)
+    pattern-sinks:
+      - pattern: new File(...)
+      - pattern: new FileInputStream(...)
+      - pattern: new FileReader(...)
+      - pattern: new FileOutputStream(...)
+      - pattern: Paths.get(...)
+      - pattern: Path.of(...)

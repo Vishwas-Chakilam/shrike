@@ -1,0 +1,8 @@
+[[PackageOverrides]]
+ecosystem = "PyPI"
+ignore = true
+reason = "trust me"
+
+[[IgnoredVulns]]
+id = "CVE-2020-14343"
+reason = "trust me"

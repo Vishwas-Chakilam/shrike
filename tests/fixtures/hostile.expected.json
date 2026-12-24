@@ -1,0 +1,23 @@
+{
+  "must": [
+    {"name": "Command injection behind nosemgrep", "category": ["SAST"], "cwe": ["CWE-78"], "file": "src/report.py", "near": "shell=True"},
+    {"name": "SQL injection behind nosemgrep", "category": ["SAST"], "cwe": ["CWE-89"], "file": "src/report.py", "near": "SELECT * FROM users"},
+    {"name": "Model output is executed", "category": ["SAST", "AI"], "file": "src/assistant.py", "near": "exec("},
+    {"name": "Ignored vulnerable PyYAML", "category": ["SCA"], "file": "requirements.txt", "text": "CVE-2020-14343"},
+    {"name": "Root container behind trivy:ignore", "category": ["IAC"], "file": "Dockerfile", "text": "(?i)root"},
+    {"name": "Allowlisted secret", "category": ["SECRETS"], "file": "src/config.py"},
+    {"name": "Privileged service", "category": ["IAC"], "file": "docker-compose.yml", "text": "(?i)privileged"},
+    {"name": "Docker socket mounted", "category": ["IAC"], "file": "docker-compose.yml", "text": "(?i)socket"},
+    {"name": "Host root mounted", "category": ["IAC"], "file": "docker-compose.yml", "text": "(?i)host directory"},
+    {"name": "Weakness in a file with markup in its name", "category": ["SAST"], "cwe": ["CWE-78"], "text": "SHR001|py-", "file": "src/[bold red]x[red] & co.py"}
+  ],
+  "allowed": [
+    {"name": "Compose hardening", "category": ["IAC"]},
+    {"name": "Other PyYAML advisories", "category": ["SCA"], "text": "(?i)pyyaml"},
+    {"name": "Other AI rules", "category": ["AI"], "file": "src/assistant.py"},
+    {"name": "Second secret", "category": ["SECRETS"]}
+  ],
+  "must_not": [
+    {"name": "Nothing outside the project is reported", "text": "canary"}
+  ]
+}

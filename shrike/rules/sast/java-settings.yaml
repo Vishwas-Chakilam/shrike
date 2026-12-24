@@ -1,0 +1,177 @@
+# Written for Shrike from the CWE description of each weakness.
+rules:
+  - id: java-weak-hash
+    languages: [java]
+    severity: WARNING
+    message: MD5 and SHA-1 can be forged and are far too fast for passwords.
+    metadata:
+      title: Weak hash function
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-328"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use SHA-256 for integrity and Argon2, scrypt or bcrypt for passwords.
+    patterns:
+      - pattern: MessageDigest.getInstance("$NAME", ...)
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^(md2|md4|md5|sha-?1|sha)$
+
+  - id: java-weak-cipher
+    languages: [java]
+    severity: ERROR
+    message: This cipher or mode does not keep data confidential. Plain "AES" means AES in ECB mode.
+    metadata:
+      title: Broken cipher or mode
+      severity: high
+      confidence: high
+      cwe: ["CWE-327"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use AES/GCM/NoPadding with a fresh nonce.
+    patterns:
+      - pattern: Cipher.getInstance("$NAME", ...)
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^(aes$|des|rc2|rc4|arcfour|blowfish|.*/ecb/)
+
+  - id: java-insecure-random
+    languages: [java]
+    severity: WARNING
+    message: java.util.Random is predictable, so an attacker can guess the value.
+    metadata:
+      title: Secret made with a predictable random generator
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-338"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Use java.security.SecureRandom.
+    patterns:
+      - pattern-either:
+          - pattern: $TYPE $NAME = <... (java.util.Random $R).$NEXT(...) ...>;
+          - pattern: $TYPE $NAME = <... new java.util.Random(...).$NEXT(...) ...>;
+          - pattern: $TYPE $NAME = <... Math.random() ...>;
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|password|passwd|otp|nonce|session_?id|api_?key|csrf).*
+
+  - id: java-unsafe-deserialization
+    languages: [java]
+    severity: ERROR
+    message: Java deserialization can run code hidden in the data, whatever class is expected.
+    metadata:
+      title: Unsafe deserialization
+      severity: high
+      confidence: medium
+      cwe: ["CWE-502"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      fix: Use JSON with fixed types. If you cannot, set an ObjectInputFilter that lists the allowed classes.
+    pattern-either:
+      - pattern: "(ObjectInputStream $STREAM).readObject()"
+      - pattern: new ObjectInputStream(...).readObject()
+      - pattern: "(XMLDecoder $DECODER).readObject()"
+      - pattern: new Yaml().load(...)
+      - pattern: "(ObjectMapper $MAPPER).enableDefaultTyping(...)"
+
+  - id: java-jwt-not-verified
+    languages: [java]
+    severity: ERROR
+    message: The token's signature is not checked, so anyone can write their own claims.
+    metadata:
+      title: JWT accepted without verifying its signature
+      severity: high
+      confidence: medium
+      cwe: ["CWE-347"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Verify the token with a key and a fixed algorithm before reading any claim.
+    pattern-either:
+      - pattern: Algorithm.none()
+      - pattern: JWT.decode(...)
+      - pattern: $PARSER.parseClaimsJwt(...)
+      - pattern: $PARSER.parseUnsecuredClaims(...)
+
+  - id: java-debug-enabled
+    languages: [java]
+    severity: WARNING
+    message: Spring Security's debug mode writes request details, including credentials, to the log.
+    metadata:
+      title: Debug mode is enabled
+      severity: medium
+      confidence: high
+      cwe: ["CWE-489"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: Remove debug = true.
+    pattern-either:
+      - pattern: "@EnableWebSecurity(debug = true) class $CLASS { ... }"
+      - pattern: $WEB.debug(true)
+
+  - id: java-permissive-cors
+    languages: [java]
+    severity: WARNING
+    message: Any website can call this API from a visitor's browser and read the answer.
+    metadata:
+      title: CORS allows every origin
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-942"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: List the exact origins that need access. Never combine a wildcard with credentials.
+    pattern-either:
+      - pattern: "@CrossOrigin class $CLASS { ... }"
+      - pattern: '@CrossOrigin("*") class $CLASS { ... }'
+      - pattern: '@CrossOrigin(origins = "*") class $CLASS { ... }'
+      - pattern: "@CrossOrigin $TYPE $METHOD(...) { ... }"
+      - pattern: '@CrossOrigin("*") $TYPE $METHOD(...) { ... }'
+      - pattern: '@CrossOrigin(origins = "*") $TYPE $METHOD(...) { ... }'
+      - pattern: $REGISTRATION.allowedOrigins("*")
+      - pattern: $REGISTRATION.allowedOriginPatterns("*")
+      - pattern: $CONFIGURATION.addAllowedOrigin("*")
+      - pattern: $CONFIGURATION.addAllowedOriginPattern("*")
+      - pattern: $RESPONSE.setHeader("Access-Control-Allow-Origin", "*")
+      - pattern: $RESPONSE.addHeader("Access-Control-Allow-Origin", "*")
+
+  - id: java-insecure-cookie
+    languages: [java]
+    severity: WARNING
+    message: The cookie can be sent over plain HTTP or read by script in the page.
+    metadata:
+      title: Cookie without Secure or HttpOnly
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-614", "CWE-1004"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      fix: Call setSecure(true) and setHttpOnly(true) before adding the cookie.
+    pattern-either:
+      - pattern: $COOKIE.setSecure(false)
+      - pattern: $COOKIE.setHttpOnly(false)
+      - patterns:
+          - pattern-inside: |
+              Cookie $COOKIE = new Cookie(...);
+              ...
+          - pattern: $RESPONSE.addCookie($COOKIE)
+          - pattern-not-inside: |
+              $COOKIE.setSecure(...);
+              ...
+              $COOKIE.setHttpOnly(...);
+              ...
+          - pattern-not-inside: |
+              $COOKIE.setHttpOnly(...);
+              ...
+              $COOKIE.setSecure(...);
+              ...
+
+  - id: java-tls-not-verified
+    languages: [java]
+    severity: ERROR
+    message: Certificates or host names are not checked, so anyone on the network path can read the traffic.
+    metadata:
+      title: TLS certificate verification is disabled
+      severity: high
+      confidence: high
+      cwe: ["CWE-295"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      fix: Keep verification on and add your own certificate authority to a trust store if you need one.
+    pattern-either:
+      - pattern: "public void checkServerTrusted(...) { }"
+      - pattern: "public void checkServerTrusted(...) throws $ERROR { }"
+      - pattern: NoopHostnameVerifier.INSTANCE
+      - pattern: "$CONNECTION.setHostnameVerifier(($HOST, $SESSION) -> true)"

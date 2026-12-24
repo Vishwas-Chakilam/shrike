@@ -1,0 +1,164 @@
+# Written for Shrike from the CWE description of each weakness. Rule ids are stable: findings refer to them.
+rules:
+  - id: py-sql-injection
+    languages: [python]
+    severity: ERROR
+    message: Request data becomes part of the SQL text, so a caller can change what the query does.
+    metadata:
+      title: SQL query built from request data
+      severity: high
+      confidence: high
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Keep the SQL constant and pass values as query parameters.
+    mode: taint
+    pattern-sources: &py_sources
+      - pattern: flask.request.$ANY
+      - patterns:
+          - pattern: request.$PART
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(args|form|values|json|data|cookies|headers|files|GET|POST|COOKIES|META|body|query_params|path_params|get_json|get_data)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG, ...): ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG: $TYPE, ...): ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $ARG: $TYPE = $DEFAULT, ...): ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|websocket)$
+          - metavariable-regex:
+              metavariable: $ARG
+              regex: ^(?!(self|request|db|session|current_user|user)$)
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: uuid.UUID(...)
+    pattern-sinks: &py_sql_sinks
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.execute($SQL, ...)
+              - pattern: $DB.executemany($SQL, ...)
+              - pattern: $DB.executescript($SQL, ...)
+              - pattern: $DB.raw($SQL, ...)
+              - pattern: sqlalchemy.text($SQL, ...)
+              - pattern: django.db.models.expressions.RawSQL($SQL, ...)
+          - focus-metavariable: $SQL
+
+  - id: py-sql-string-building
+    languages: [python]
+    severity: WARNING
+    message: SQL is assembled from strings at run time. If any part comes from outside, this is SQL injection.
+    metadata:
+      title: SQL query assembled from strings
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-89"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Keep the SQL constant and pass values as query parameters. Check names against a fixed list.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: f"...{$VALUE}..."
+              - pattern: '"$TEXT" + $VALUE'
+              - pattern: '"$TEXT" % $VALUE'
+              - pattern: '"$TEXT".format(...)'
+          # The text itself must start like a statement, otherwise any formatted string would count.
+          - pattern-regex: (?i)[rbf]{0,2}(?:"""(?=\s*(?:select|insert|update|delete|drop|alter|create|with)\s)(?s:.*?)"""|["'](?=\s*(?:select|insert|update|delete|drop|alter|create|with)\s))[^\n]*
+    pattern-sinks: *py_sql_sinks
+
+  - id: py-command-injection
+    languages: [python]
+    severity: ERROR
+    message: Request data reaches a command line, so a caller can run commands on the server.
+    metadata:
+      title: Operating system command built from request data
+      severity: critical
+      confidence: high
+      cwe: ["CWE-78"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Call the program with an argument list and no shell, and accept only expected values.
+    mode: taint
+    pattern-sources: *py_sources
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+      - pattern: int(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($CMD)
+              - pattern: os.popen($CMD, ...)
+              - pattern: subprocess.getoutput($CMD)
+              - pattern: subprocess.getstatusoutput($CMD)
+              - pattern: subprocess.$RUN($CMD, ..., shell=True, ...)
+              - pattern: subprocess.$RUN([$CMD, ...], ...)
+              - pattern: 'subprocess.$RUN(["sh", "-c", $CMD, ...], ...)'
+              - pattern: 'subprocess.$RUN(["bash", "-c", $CMD, ...], ...)'
+              - pattern: asyncio.create_subprocess_shell($CMD, ...)
+          - focus-metavariable: $CMD
+
+  - id: py-shell-command-dynamic
+    languages: [python]
+    severity: WARNING
+    message: A shell runs a command that is not a fixed string.
+    metadata:
+      title: Shell command is not a constant
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-78"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Use subprocess.run with an argument list and without a shell.
+    patterns:
+      - pattern-either:
+          - pattern: os.system($CMD)
+          - pattern: os.popen($CMD, ...)
+          - pattern: subprocess.getoutput($CMD)
+          - pattern: asyncio.create_subprocess_shell($CMD, ...)
+      - pattern-not: os.system("...")
+      - pattern-not: os.popen("...", ...)
+      - pattern-not: subprocess.getoutput("...")
+      - pattern-not: asyncio.create_subprocess_shell("...", ...)
+
+  - id: py-code-injection
+    languages: [python]
+    severity: ERROR
+    message: Request data is run as Python code.
+    metadata:
+      title: Request data executed as code
+      severity: critical
+      confidence: high
+      cwe: ["CWE-95"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Remove eval or exec. For plain data use json.loads or ast.literal_eval.
+    mode: taint
+    pattern-sources: *py_sources
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: compile(...)
+
+  - id: py-eval-dynamic
+    languages: [python]
+    severity: WARNING
+    message: Code that is not a fixed string is executed.
+    metadata:
+      title: Dynamic code execution
+      severity: medium
+      confidence: medium
+      cwe: ["CWE-95"]
+      owasp: ["A03:2021 - Injection"]
+      fix: Replace eval or exec with explicit logic, or use ast.literal_eval for plain data.
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE, ...)
+          - pattern: exec($CODE, ...)
+      - pattern-not: eval("...", ...)
+      - pattern-not: exec("...", ...)

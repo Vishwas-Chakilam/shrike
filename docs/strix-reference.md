@@ -11,4 +11,4 @@ Reference checkout: [usestrix/strix at a1ccf777](https://github.com/usestrix/str
 | `strix/skills/__init__.py` | The project layers operator skill directories over packaged guidance. |
 | `AGENTS.md` | Upstream documents local and managed workflows, including remediation and retesting. This does not establish which features are available on every commercial plan. |
 
-Shrike is an independent local source reviewer. There is no performance or coverage comparison with Strix.
+Strix is a penetration testing agent. Shrike is a separate, defensive assessment tool that does not attempt exploitation. There is no performance or coverage comparison with Strix.

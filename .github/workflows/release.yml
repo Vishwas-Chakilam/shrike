@@ -1,0 +1,61 @@
+# Push a tag such as v1.0.0. This builds and checks the release, then leaves a DRAFT for a person to publish.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: The tag must match the package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: test "$TAG" = "v$(uv version --short)"
+      - name: Test
+        run: |
+          uv sync --frozen --extra dev
+          uv run --frozen ruff check .
+          uv run --frozen mypy shrike
+          uv run --frozen pytest -q -m "not docker and not tools and not temporal"
+      - name: Build
+        run: |
+          uv build --wheel --out-dir dist
+          uv export --frozen --no-dev --no-emit-project --format requirements.txt --output-file dist/requirements.txt
+          uv export --frozen --no-dev --no-emit-project --format cyclonedx1.5 --output-file dist/sbom.cdx.json
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/
+      - name: Install the way a customer does
+        run: |
+          uv venv /tmp/clean --python 3.12
+          uv pip install --python /tmp/clean/bin/python --require-hashes -r dist/requirements.txt
+          uv pip install --python /tmp/clean/bin/python --no-deps dist/*.whl
+          cd /tmp && /tmp/clean/bin/shrike --help
+      - run: cd dist && rm -f .gitignore && sha256sum * > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write # only this job, and it runs no project code
+    steps:
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name release --dir dist
+          (cd dist && sha256sum --check SHA256SUMS)
+          gh release create "$TAG" dist/* --draft --verify-tag --title "Shrike $TAG" --notes "See CHANGELOG.md."

@@ -1,0 +1,2 @@
+# Used by the nightly catalogue import only.
+PyYAML==5.3.1

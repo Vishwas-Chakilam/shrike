@@ -1,19 +1,35 @@
-name: Shrike source review
+# Checks each pull request with a quick scan, which runs no project code.
+# The runner needs Shrike, the Temporal CLI and the scanners listed in README.md. `shrike doctor` checks that.
+# Do not run self-hosted runners for pull requests from people you do not trust.
+name: Shrike
 on: [pull_request]
 permissions:
   contents: read
+  security-events: write # only for the SARIF upload
 jobs:
-  review:
-    runs-on: ubuntu-latest
+  assess:
+    runs-on: [self-hosted, shrike]
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.12'
-      - run: python -m shrike.cli --target . --fail-on high
-      - uses: actions/upload-artifact@v4
-        if: always()
+          persist-credentials: false
+      - run: echo "SHRIKE_HOME=$RUNNER_TEMP/shrike-home" >> "$GITHUB_ENV"
+      - run: shrike doctor
+      # Exit code 1 means incomplete, 2 means a finding of high severity or above. Both fail the job.
+      - run: >
+          shrike scan . --mode quick --non-interactive --fail-on high
+          --format sarif --format html --format json --output "$RUNNER_TEMP/shrike-report"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
-          name: shrike-review
-          path: .shrike/
-          include-hidden-files: true
+          name: shrike-report
+          path: ${{ runner.temp }}/shrike-report
+      # Needs GitHub code scanning. Remove this step, and the permission above, if you do not have it.
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: ${{ !cancelled() }}
+        with:
+          sarif_file: ${{ runner.temp }}/shrike-report/report.sarif
+      # The local Temporal server outlives the scan, so stop it before the runner is used again.
+      - run: if [ -f "$SHRIKE_HOME/temporal.pid" ]; then kill "$(cat "$SHRIKE_HOME/temporal.pid")" || true; fi
+        if: ${{ always() }}

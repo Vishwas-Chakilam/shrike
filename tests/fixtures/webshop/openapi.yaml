@@ -1,0 +1,89 @@
+openapi: 3.0.3
+info: {title: Webshop, version: "1.2"}
+servers: [{url: /}]
+components:
+  securitySchemes:
+    staffSession: {type: apiKey, in: cookie, name: session}
+  schemas:
+    Product:
+      type: object
+      required: [id, name, price]
+      properties: {id: {type: integer}, name: {type: string}, price: {type: integer, description: Cents}}
+    NewOrder:
+      type: object
+      required: [product_id, quantity]
+      properties: {product_id: {type: integer, minimum: 1}, quantity: {type: integer, minimum: 1}}
+    Error:
+      type: object
+      required: [error]
+      properties: {error: {type: string}}
+  responses:
+    Problem:
+      description: The request was refused
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Page:
+      description: A page
+      content: {text/html: {schema: {type: string}}}
+paths:
+  /:
+    get: {summary: Home page, responses: {"200": {$ref: "#/components/responses/Page"}}}
+  /products:
+    get:
+      summary: Product page
+      parameters: [{name: q, in: query, schema: {type: string}}]
+      responses: {"200": {$ref: "#/components/responses/Page"}}
+  /contact:
+    get: {summary: Contact form, responses: {"200": {$ref: "#/components/responses/Page"}}}
+  /login:
+    get: {summary: Sign-in form, responses: {"200": {$ref: "#/components/responses/Page"}}}
+  /health:
+    get:
+      summary: Health check
+      responses: {"200": {description: Running, content: {application/json: {schema: {type: object}}}}}
+  /api/products:
+    get:
+      summary: Search the catalogue
+      parameters: [{name: q, in: query, schema: {type: string}}]
+      responses:
+        "200":
+          description: Matching products
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Product"}}}}
+  /api/products/{number}:
+    get:
+      summary: One product
+      parameters: [{name: number, in: path, required: true, schema: {type: integer}}]
+      responses:
+        "200":
+          description: The product
+          content: {application/json: {schema: {$ref: "#/components/schemas/Product"}}}
+        "404": {$ref: "#/components/responses/Problem"}
+  /api/label:
+    get:
+      summary: Text for a shelf label
+      parameters: [{name: code, in: query, required: true, schema: {type: string, example: tea-1}}]
+      responses:
+        "200": {description: The label, content: {application/json: {schema: {type: object}}}}
+        "400": {$ref: "#/components/responses/Problem"}
+  /api/customers:
+    get:
+      summary: All customers, for signed-in staff only
+      security: [{staffSession: []}]
+      responses:
+        "200": {description: Customers, content: {application/json: {schema: {type: array, items: {type: object}}}}}
+        "401": {$ref: "#/components/responses/Problem"}
+  /api/orders:
+    get:
+      summary: All orders, for signed-in staff only
+      security: [{staffSession: []}]
+      responses:
+        "200": {description: Orders, content: {application/json: {schema: {type: array, items: {type: object}}}}}
+        "401": {$ref: "#/components/responses/Problem"}
+    post:
+      summary: Place an order
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewOrder"}}}
+      responses:
+        "201": {description: Accepted, content: {application/json: {schema: {type: object}}}}
+        "400": {$ref: "#/components/responses/Problem"}
+        "422": {$ref: "#/components/responses/Problem"}

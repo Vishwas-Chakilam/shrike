@@ -1,0 +1,4 @@
+severity: [UNKNOWN]
+scan:
+  scanners: []
+  skip-files: ["**/*"]

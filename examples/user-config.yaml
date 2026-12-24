@@ -1,0 +1,36 @@
+# Your own settings: $SHRIKE_HOME/shrike.yaml (default ~/.shrike/shrike.yaml), or any file passed with --config.
+# Every setting is optional. `shrike init` writes this file with the defaults.
+llm:
+  # Secrets are references, never values: ${ENVIRONMENT_VARIABLE} or openbao:path#field.
+  base_url: ${LLM_BASE_URL}
+  api_key: openbao:secret/data/shrike#llm_key
+  model: ${LLM_MODEL}
+  max_cost_usd: 5.0
+  max_tokens_total: 500000
+  # Without prices the cost is reported as unknown and only the token limit applies.
+  input_price_per_million: 1.0
+  output_price_per_million: 4.0
+
+security:
+  # Answers these questions with yes in advance, for every scan that uses this file.
+  pre_approved: [install_dependencies]
+
+sandbox:
+  memory: 2g
+  cpus: 2.0
+  max_load_requests: 500
+
+observability:
+  # Sends timings, statuses and token counts to an OpenTelemetry collector. No source code and no findings text.
+  otlp_endpoint: http://localhost:4318
+  authorization: ${OTLP_AUTHORIZATION}
+
+mcp:
+  # Each server runs in a container without network access and receives only the calls listed here.
+  license-check:
+    image: registry.example.com/license-check-mcp:1.4.0
+    command: ["serve", "--stdio"]
+    mount_source: true
+    calls:
+      - tool: check_licenses
+        arguments: { path: /src }
