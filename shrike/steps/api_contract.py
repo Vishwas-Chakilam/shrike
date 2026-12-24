@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from shrike.contracts import (
     Finding,
     FindingKind,
     FindingStatus,
+    RequirementSet,
     Severity,
     StepResult,
     StepStatus,
@@ -65,6 +67,7 @@ def run(ctx: StepContext) -> StepResult:
                           reason=f"No response after the probe: {seen['last_error']}", coverage_gaps=gaps)
     cases: list[TestCase] = []
     findings: list[Finding] = []
+    proves = _requirements(ctx, seen["cases"])
     if login:
         case, gap = login.case("API-000", seen["login"])
         cases.append(case)
@@ -81,7 +84,8 @@ def run(ctx: StepContext) -> StepResult:
         gaps.append("Not called because they may change or remove data: " + ", ".join(seen["skipped"][:20]))
     for index, item in enumerate(seen["cases"], 1):
         case = TestCase(case_id=f"API-{index:03d}", title=item["title"], category=item["category"],
-                        status=CaseStatus(item["status"]), detail=item["detail"], duration_ms=item["ms"])
+                        status=CaseStatus(item["status"]), detail=item["detail"], duration_ms=item["ms"],
+                        requirement_ids=proves.get(index, []))
         if item["status"] in {"failed", "partial"}:
             case.evidence = [ctx.evidence("http", item["title"], f"api-{index:03d}.txt", item["exchange"])]
         cases.append(case)
@@ -110,6 +114,30 @@ def run(ctx: StepContext) -> StepResult:
         coverage_gaps=gaps, summary=f"{len(cases)} API checks, {failed} failed",
         metrics={"operations": seen["operations"], "openapi": seen["source"], "checks": len(cases),
                  "signed_in": signed_in})
+
+
+def _requirements(ctx: StepContext, seen: list[dict[str, Any]]) -> dict[int, list[str]]:
+    """Which cases (by number) show whether an inferred "GET /x answers valid requests" holds.
+
+    Only the plain request and the one without credentials say something about that. Free text is never matched here.
+    """
+    def key(name: str) -> str:  # /items/{id} in the source may be /items/{item_id} in the description
+        return re.sub(r"\{[^{}]*\}", "{}", name)
+
+    numbers = {key(item["title"]): index for index, item in enumerate(seen, 1)}
+    linked: dict[int, list[str]] = {}
+    for need in (ctx.load("requirements", RequirementSet) or RequirementSet()).requirements:
+        name, found, guard = need.text.partition(" answers valid requests")
+        valid, refused = numbers.get(key(name)), numbers.get(f"{key(name)} without credentials")
+        if need.origin != "inferred" or not found or not valid or (guard and not refused):
+            continue
+        # A 404 can be the right answer for an invented identifier, but it does not show that valid requests work.
+        if seen[valid - 1]["status"] == "passed" and not 200 <= seen[valid - 1]["code"] < 300:
+            continue
+        for number in (valid, refused if guard else None):
+            if number:
+                linked.setdefault(number, []).append(need.requirement_id)
+    return linked
 
 
 def _openapi(ctx: StepContext, files: list[str], gaps: list[str]) -> tuple[dict[str, Any] | None, str]:

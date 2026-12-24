@@ -501,6 +501,15 @@ def test_plan_for_a_library_and_for_a_web_app(ready):
     assert steps["perf.load"].reason == "Not part of standard mode"
 
 
+def test_source_that_shows_only_an_api_does_not_rule_out_pages(ready):
+    """The pages of an application that builds its own HTML are invisible until it runs."""
+    app = "from flask import Flask\napp = Flask(__name__)\n@app.get('/items')\ndef items(): return page('x')\n"
+    ctx = ready(files={"app.py": app, "requirements.txt": "flask\n"})
+    ctx.save("manifest", ctx.manifest().model_copy(update={"app_types": ["api"]}))
+    _, steps, _ = planned(ctx)
+    assert steps["ui.browser"].enabled
+
+
 def test_target_url_and_missing_manifest_keep_steps(ready, make_ctx):
     _, steps, _ = planned(ready(files={"a.txt": "x"}, options={"target_url": "http://localhost:1"}))
     assert all(steps[name].enabled for name in ("dast.zap", "dast.passive", "api.contract", "ui.browser"))

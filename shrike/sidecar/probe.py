@@ -505,6 +505,8 @@ def wait(spec: dict[str, Any]) -> dict[str, Any]:
             if reply["status"] == 200 and "<html" not in reply["text"].lower():  # not a single-page app's catch-all
                 best["health"] = path
                 break
+        pages = ["/", *(path for path in spec.get("pages", []) if not UNSAFE.search(path))]
+        best["html"] = any("html" in client.follow(path)["headers"].get("content-type", "") for path in pages[:20])
     return {"ready": best, "pending": pending}
 
 

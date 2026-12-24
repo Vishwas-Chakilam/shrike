@@ -16,7 +16,16 @@ from test_environment import APP, APPROVED, DOCKERFILE, FAKE, discard, web_manif
 from shrike import provisioning as p
 from shrike.config import Config, SecurityConfig
 from shrike.config import TestAccount as Account
-from shrike.contracts import Action, AppRuntime, Endpoint, Manifest, StepStatus
+from shrike.contracts import (
+    Action,
+    AppRuntime,
+    Endpoint,
+    Manifest,
+    Requirement,
+    RequirementSet,
+    StepResult,
+    StepStatus,
+)
 from shrike.gateway import ApprovalRequired
 from shrike.sandbox import cleanup
 from shrike.sidecar import probe, zap_hook
@@ -212,6 +221,37 @@ def test_schema_check():
     assert "required" in probe.mismatch([{}], schema, root)
     assert probe.mismatch(True, {"type": "integer"}, {}) and not probe.mismatch(None, {"nullable": True}, {})
     assert probe.mismatch({"a": 1}, {"$ref": "http://evil.example/x"}, {}) == ""
+
+
+def contract_case(title, status, code):
+    return {"title": title, "status": status, "code": code}
+
+
+def test_api_cases_are_linked_only_to_what_they_show(make_ctx):
+    texts = ["GET /a answers valid requests", "GET /b/{id} answers valid requests", "GET /c/{id} answers valid requests",
+             "GET /d answers valid requests and refuses unauthenticated ones",
+             "GET /e answers valid requests and refuses unauthenticated ones", "POST /a answers valid requests"]
+    ctx = make_ctx()
+    ctx.save("requirements", RequirementSet(requirements=[
+        *(Requirement(requirement_id=f"R{n}", text=text, origin="inferred") for n, text in enumerate(texts, 1)),
+        Requirement(requirement_id="BR", text="GET /a answers valid requests", origin="supplied")]))
+    linked = api_contract._requirements(ctx, [
+        contract_case("GET /a", "passed", 200), contract_case("GET /b/{number}", "failed", 500),
+        contract_case("GET /c/{id}", "passed", 404), contract_case("GET /d", "passed", 200),
+        contract_case("GET /d without credentials", "failed", 200), contract_case("GET /e", "passed", 200),
+        contract_case("POST /a with malformed JSON", "passed", 400)])
+    assert linked == {1: ["R1"], 2: ["R2"], 4: ["R4"], 5: ["R4"]}
+
+
+@pytest.mark.parametrize(("html", "types", "skipped"), [
+    (False, ["api"], True), (True, ["api"], False), (None, ["api"], False), (False, ["web"], False)])
+def test_browser_is_skipped_only_without_pages(make_ctx, monkeypatch, html, types, skipped):
+    ctx = make_ctx()
+    ctx.save("manifest", Manifest(target=str(ctx.target), app_types=types))
+    ctx.save("app_runtime", AppRuntime(network=ctx.gateway.network, base_url="http://app:8000", html=html))
+    went_on = StepResult(status=StepStatus.BLOCKED, summary="went on", reason="x")
+    monkeypatch.setattr(ui_browser.p, "tool_image", lambda *_: went_on)
+    assert (ui_browser.run(ctx).status is StepStatus.SKIPPED) == skipped
 
 
 def test_contract_distinguishes_rejection_from_crash(serve):

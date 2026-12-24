@@ -305,6 +305,7 @@ class AppRuntime(Model):
     base_url: str | None = Field(None, description="Reachable only from containers on `network`, e.g. http://app:8000")
     image: str | None = None
     health_path: str | None = None
+    html: bool | None = Field(None, description="Whether any of the pages looked at is HTML. None if nobody looked")
 
 
 # --- planning ------------------------------------------------------------------------------------

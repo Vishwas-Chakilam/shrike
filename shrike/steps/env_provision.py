@@ -85,7 +85,7 @@ def run(ctx: StepContext) -> StepResult:
                     + ", ".join(sorted(synthetic.withheld)[:20]))
     ctx.save("app_runtime", AppRuntime(network=ctx.gateway.network, containers=running.containers,
                                        base_url=base_url, image=running.images.get(owner),
-                                       health_path=ready.get("health")))
+                                       health_path=ready.get("health"), html=ready.get("html")))
     return StepResult(status=StepStatus.COMPLETED, coverage_gaps=gaps, artifacts=_logs(ctx, sandbox),
                       summary=f"Started {len(running.containers)} containers; the application answers at "
                               f"{base_url} (HTTP {ready['status']})",
@@ -469,9 +469,11 @@ def _exited(sandbox: Sandbox, container: str) -> str | None:
 def _wait(ctx: StepContext, sandbox: Sandbox, running: Running, manifest: Manifest) -> dict[str, Any] | StepResult:
     health = [item.path for item in manifest.endpoints
               if item.method == "GET" and re.search(r"(?i)health|ready|live|status|ping", item.path)][:5]
+    pages = [item.path for item in manifest.endpoints
+             if item.method == "GET" and item.path.startswith("/") and not set(item.path) & set("{<:[(*")]
     for _ in range(READY_SECONDS // SLICE_SECONDS):
         found = p.run_probe(ctx, "environment", "wait-app", "wait",
-                            {"seconds": SLICE_SECONDS, "urls": running.urls, "health": health, "settle": 10},
+                            {"seconds": SLICE_SECONDS, "urls": running.urls, "health": health, "pages": pages, "settle": 10},
                             "Wait until the application answers", timeout_s=180)
         if isinstance(found, StepResult):
             return found

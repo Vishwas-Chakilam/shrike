@@ -110,13 +110,12 @@ def _inapplicable(name: str, manifest: Manifest, target_url: bool) -> str | None
     containers = bool(manifest.dockerfiles or manifest.compose_files)
     served = target_url or containers or bool(
         types & {"web", "api", "graphql", "microservices", "service"} or manifest.endpoints or manifest.openapi_files)
-    if name in {"dast.passive", "dast.zap", "perf.load"} and not served:
+    # The source does not always show that an application has pages, so ui.browser decides once it is running.
+    if name in {"dast.passive", "dast.zap", "ui.browser", "perf.load"} and not served:
         return "No web application, API or container was found, and no target URL was given"
     if name == "api.contract" and not (target_url or manifest.endpoints or manifest.openapi_files
                                        or types & {"api", "graphql"}):
         return "No API endpoint or API description was found"
-    if name == "ui.browser" and not (target_url or "web" in types):
-        return "No web user interface was found"
     if name == "cli.behaviour" and "cli" not in types:
         return "No command-line interface was found"
     if name == "desktop.smoke" and "desktop" not in types:

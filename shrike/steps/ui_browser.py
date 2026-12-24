@@ -79,6 +79,10 @@ def run(ctx: StepContext) -> StepResult:
     target = p.find_target(ctx)
     if isinstance(target, StepResult):
         return target
+    app = ctx.app()
+    if not target.external and app and app.html is False and "web" not in ctx.manifest().app_types:
+        return StepResult(status=StepStatus.SKIPPED, summary="No web pages to check",
+                          reason="The running application answered, but none of its known addresses is an HTML page")
     sandbox = Sandbox(ctx.gateway, "browser")
     if blocked := p.tool_image(ctx, sandbox, IMAGE):
         return blocked
