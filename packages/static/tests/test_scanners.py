@@ -660,6 +660,9 @@ def test_history_never_runs_the_projects_git_configuration(make_ctx, tmp_path):
     result = secrets_history.run(ctx)
     assert {item.rule_id for item in result.findings} == {"github-pat"}, result.reason
     assert not proof.exists()
+    # On Linux the included file exists and is no valid configuration, so Git would stop before the trap.
+    config = ctx.target / ".git" / "config"
+    config.write_text(config.read_text(encoding="utf-8").replace("[include]\n\tpath = /etc/passwd\n", ""), encoding="utf-8")
     repository.git("status", check=False)
     assert proof.exists(), "the trap itself must work, or this test shows nothing"
     calls = [row["detail"] for row in ctx.store.audit_log(ctx.scan_id) if row["event"] == "tool.finished"]

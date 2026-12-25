@@ -1,6 +1,8 @@
+import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
@@ -12,6 +14,18 @@ from shrike.config import ScanConfig, load
 
 PROVIDERS = sorted(pipeline.PLACES)
 MODES = sorted(pipeline.DEPTH)
+
+
+def find_bash():
+    """On Windows a plain `bash` starts the one of WSL, which may have no Linux system, so take the one of Git."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    places = [folder / "bin" / "bash.exe" for folder in Path(git).resolve().parents] if git else []
+    return next((str(place) for place in places if place.is_file()), None)
+
+
+BASH = find_bash()
 
 
 def init(project, *extra, **options):
@@ -46,12 +60,12 @@ def test_every_pipeline_is_sound(provider, mode):
     assert not re.search(r"(?i)secrets\.|_token|password", text.replace("WITHOUT_TOKENS", ""))
 
 
-@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.skipif(not BASH, reason="needs bash")
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_the_scripts_are_valid_bash(provider, mode):
     for script in scripts(provider, mode):
-        done = subprocess.run(["bash", "-n"], input=script.encode(), capture_output=True, check=False)
+        done = subprocess.run([BASH, "-n"], input=script.encode(), capture_output=True, check=False)
         assert done.returncode == 0, done.stderr
 
 

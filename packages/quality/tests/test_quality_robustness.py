@@ -74,6 +74,8 @@ class Api:
 
     def order(self, body):
         try:
+            if body.count(b"[") > 1000:  # Python's own limit differs between versions and systems
+                raise RecursionError
             data = json.loads(body)
         except RecursionError:
             return (500, {}) if "nesting" in self.bugs else (400, {})
