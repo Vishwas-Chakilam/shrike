@@ -153,8 +153,8 @@ def _openapi(ctx: StepContext, files: list[str], gaps: list[str]) -> tuple[dict[
             text = path.read_text(encoding="utf-8")
             data = json.loads(text) if name.endswith(".json") else yaml.safe_load(text)
             if isinstance(data, dict) and isinstance(data.get("paths"), dict):
-                # Round trip: YAML dates and numeric keys such as 200 must become plain JSON.
-                return json.loads(json.dumps(data, default=str)), name
+                # YAML dates and numeric keys such as 200 must become plain JSON, and aliases must not explode.
+                return p.plain(data), name
             gaps.append(f"{name} has no paths")
         except (OSError, ValueError, TypeError, RecursionError, yaml.YAMLError) as error:
             gaps.append(f"{name} could not be parsed: {str(error).splitlines()[0][:200]}")

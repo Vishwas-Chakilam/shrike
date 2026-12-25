@@ -360,14 +360,14 @@ def test_unknown_cost_is_unknown_not_zero(setup, provider):
 
 def test_cost_reported_by_the_provider_counts(setup, provider):
     status, body = completion()
-    body["usage"]["cost"] = 0.6
+    body["usage"]["cost"] = 3.0
     provider.script = [(status, body)]
-    ctx = setup(max_cost_usd=1.0)
+    ctx = setup()  # no prices are known, so the default limit of 5 dollars holds only for what was reported
     ask(ctx)
     ask(ctx)
     with pytest.raises(LLMBudgetExceeded, match="Cost cap"):
         ask(ctx)
-    assert [row["cost_usd"] for row in ctx.store.llm_usage(ctx.scan_id)] == [0.6, 0.6]
+    assert [row["cost_usd"] for row in ctx.store.llm_usage(ctx.scan_id)] == [3.0, 3.0]
 
 
 @pytest.mark.parametrize(("prices", "expected"), [

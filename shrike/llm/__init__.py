@@ -16,4 +16,4 @@ __all__ = ["ConnectionReport", "OpenAICompatible", "build_llm", "check_connectio
 
 def build_llm(config: Config, gateway: Gateway, store: Store, scan_id: str) -> LLM:
     """Never fails: with no provider configured, `complete` raises LLMUnavailable and steps fall back."""
-    return OpenAICompatible(config.llm, gateway, store, scan_id, advisor(store, scan_id))
+    return OpenAICompatible(config.llm, gateway, store, scan_id, advisor(store, scan_id), config.scan.offline)

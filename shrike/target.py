@@ -6,6 +6,7 @@ Shared by every feature that tests a running application.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -28,6 +29,7 @@ from shrike.sandbox import Sandbox, tail
 from shrike.sidecar.probe import disguises, mask
 
 PROBE_IMAGE = toolspecs.PYTHON_IMAGE
+MAX_NODES = 200_000
 
 
 def slug(name: str) -> str:
@@ -35,6 +37,25 @@ def slug(name: str) -> str:
 
 
 # --- synthetic settings --------------------------------------------------------------------------
+
+
+def _plain(value: Any, budget: list[int], depth: int = 0) -> Any:
+    """Plain JSON values only. YAML aliases can make a small file enormous, so nodes are counted while copying."""
+    budget[0] -= 1
+    if budget[0] < 0 or depth > 60:
+        raise ValueError("the description is too large or too deeply nested")
+    if isinstance(value, dict):
+        return {str(key)[:300]: _plain(item, budget, depth + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item, budget, depth + 1) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+
+
+def plain(value: Any) -> Any:
+    """A document of the project, such as an API description, as plain JSON of a bounded size."""
+    return _plain(value, [MAX_NODES])
 
 
 def inside(path: Path, root: Path) -> bool:

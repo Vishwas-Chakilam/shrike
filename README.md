@@ -12,13 +12,15 @@
 
 **One command tests the security and the quality of your project, on your own computer, and tells you honestly what it could not check.**
 
-[Quick start](#quick-start) · [What it tests](#what-it-tests) · [How it works](#how-it-works) · [Usage guide](docs/usage.md) · [Contributing](CONTRIBUTING.md)
+[Quick start](#quick-start) · [A real result](#a-real-result) · [What it tests](#what-it-tests) · [How it works](#how-it-works) · [Usage guide](docs/usage.md) · [Roadmap](docs/roadmap.md)
 
 </div>
 
 ![A quick scan of the sample web shop in the terminal, from reading the code to the finished report](docs/media/terminal.gif)
 
 ## Why Shrike
+
+A scanner reads your code. A test suite runs your application. A review asks whether both were enough. Shrike does all three in one command, and puts the answers in one report.
 
 - **One tool instead of ten.** It runs code, secret, dependency, licence and container scanners, starts your application in a sandbox, and tests its API, pages, access rules and speed. You get one report without duplicates.
 - **Evidence, not guesses.** A finding is called *verified* only when something was observed or two independent tools agree. Everything else is marked for a person to review.
@@ -46,6 +48,22 @@ uv run shrike dashboard                            # look at the results in your
 ```
 
 No project at hand? `tests/fixtures/webshop` is a small shop with planted mistakes.
+
+## A real result
+
+`tests/fixtures/webshop` has mistakes planted on purpose. One deep scan verified 25 problems in it, without an AI model. Each part of Shrike found something that the others cannot see:
+
+| Found by | For example | Severity |
+| --- | --- | --- |
+| Reading the code | `shop/api.py:31` builds a system command from request data. Two tools agree | critical |
+| Checking dependencies | PyYAML 5.3.1 is pinned, and has a published flaw | critical |
+| Asking the running API | `/api/customers` answers without signing in, although its description requires it | high |
+| Sending unusual input | `POST /api/orders` fails with a server error for deeply nested JSON | medium |
+| Running the project's own tests | An order of exactly 50 does not ship free | medium |
+| Putting it under load | Answers are 116 times slower with 20 requests at a time | medium |
+| Opening the pages | Form fields on `/contact` have no label for screen readers | medium |
+
+Every finding comes with its evidence, such as the request and the answer, and with advice on how to fix it.
 
 ## See the results
 
@@ -106,7 +124,37 @@ shrike scan . --brd requirements.pdf         # test against your requirements
 
 An agent cannot run anything itself. It asks the gateway, which checks the exact request against a fixed policy: allow, ask you, or deny. Scans run on [Temporal](https://temporal.io), so a crash or a closed terminal loses nothing: `shrike resume` goes on where it stopped.
 
+<details>
+<summary><b>What Shrike may do on its own, and what it asks you first</b></summary>
+
+| Without asking | Only with your approval | Never |
+| --- | --- | --- |
+| Read the project | Download its dependencies | Change your source code |
+| Run scanners | Build its container image | Run a command that is not on its list |
+| Run tests in containers without internet access | Contact a `--target-url` | Mount your files with write access into a container |
+| Write its report | Sign in with a test account, or run a load test | Let a model approve an action |
+
+Approve in advance for unattended runs, for example `--approve build_image`. Otherwise the check is reported as blocked.
+</details>
+
+<details>
+<summary><b>Is it for me? Questions people ask</b></summary>
+
+**Do I need an API key?** No. Every check runs without a model, some of them in a simpler form. With one, Shrike also reviews findings and proposes more tests.
+
+**Does my code leave my computer?** Not by itself. With `--offline`, scanners, models and telemetry stay on this computer. Without it, vulnerability databases see package names, and a remote model that you configured sees parts of your code.
+
+**Is it a penetration test?** No. Shrike tests your own software the way a careful engineer would, and does not exploit what it finds. A specialist can go deeper.
+
+**Can I use it as the only gate before a release?** Not yet. Use it next to your review, and read the page that lists what was not checked. The [roadmap](docs/roadmap.md) says what is missing.
+</details>
+
 ## Fits into your work
+
+```yaml
+# One step of the pipeline that `shrike ci init` writes for you
+- run: shrike scan . --mode quick --fail-on high --non-interactive
+```
 
 | | |
 | --- | --- |
@@ -137,7 +185,7 @@ Every feature is a package with its own code, tests and README. You can work on 
 
 - Use Shrike only on software you own or may test. It is a defensive tool: it does not exploit what it finds.
 - It has no telemetry. [What leaves your computer](docs/usage.md#what-leaves-your-computer) lists every connection.
-- It is a beta. No tool finds everything, and an empty report does not prove that software is secure. Read the [known limitations](docs/usage.md#known-limitations).
+- It is a beta for supervised use. No tool finds everything, and an empty report does not prove that software is secure. Read the [known limitations](docs/usage.md#known-limitations).
 - [SECURITY.md](SECURITY.md) explains how Shrike protects your computer, where that protection ends, and how to report a problem.
 
 ## Contributing and licence

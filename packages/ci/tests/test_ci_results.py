@@ -108,6 +108,31 @@ def test_new_only(scan, before, code):
     assert result.exit_code == code and f"had them too: {int(code == 0)}." in result.stdout
 
 
+def test_a_baseline_must_be_of_the_same_project_and_application(scan, tmp_path):
+    old, new = scan([finding("a")]), scan([finding("a")])
+    ask = ("gate", new.scan_id, "--new-only", "--baseline", old.scan_id)
+    assert run(*ask).exit_code == 0
+    with old.store._db() as db:
+        db.execute("UPDATE scans SET created=(SELECT MIN(created) FROM scans)")  # both in the same second
+    assert run(*ask).exit_code == 0
+    assert run("gate", old.scan_id, "--new-only", "--baseline", new.scan_id).exit_code == 2, "the later one is no baseline"
+    with old.store._db() as db:
+        db.execute("UPDATE scans SET target=? WHERE scan_id=?", (str(tmp_path / "elsewhere"), old.scan_id))
+    assert run(*ask).exit_code == 2 and run(*ask, "--moved").exit_code == 0
+    with old.store._db() as db:
+        db.execute("UPDATE scans SET options=? WHERE scan_id=?", ('{"target_url": "https://a.example"}', old.scan_id))
+    assert run(*ask, "--moved").exit_code == 2
+
+
+def test_required_checks(scan):
+    ended = scan(steps={"sca.osv": StepStatus.SKIPPED})
+    assert run("gate").exit_code == 0 and run("gate", "--require", "sast").exit_code == 0
+    result = run("gate", "--require", "sca", "--allow-incomplete")
+    assert result.exit_code == 1 and "sca.osv, which is required: skipped" in result.stdout
+    assert run("gate", ended.scan_id, "--require", "func.existing").exit_code == 1
+    assert run("gate", "--require", "nonsense").exit_code == 2
+
+
 def test_gate_refuses_unclear_questions(scan):
     old = scan()
     unfinished = scan(status="running", leave_open=True)

@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from shrike import source_state
 from shrike.context import LLMError, StepContext
 from shrike.contracts import (
     Confidence,
@@ -309,8 +310,8 @@ def _observed(ctx: StepContext, finding: Finding) -> Evidence | None:
         if item.kind not in kinds or not item.artifact:
             continue
         path = real(base / item.artifact)
-        if path.is_relative_to(base) and path.is_file() and (
-                item.sha256 is None or hashlib.sha256(path.read_bytes()).hexdigest() == item.sha256):
+        if item.sha256 and path.is_relative_to(base) and path.is_file() and (
+                hashlib.sha256(path.read_bytes()).hexdigest() == item.sha256):
             return item
     return None
 
@@ -421,7 +422,7 @@ def run(ctx: StepContext) -> StepResult:
         finding.status, finding.status_reason = status, reason
     store(findings)
 
-    gaps: list[str] = []
+    gaps = source_state.changes(ctx)
     reviewed = 0
     candidates = [finding for finding in findings if finding.status is not FindingStatus.FALSE_POSITIVE]
     chosen = candidates[:MAX_REVIEWED]  # the store returns the most severe first

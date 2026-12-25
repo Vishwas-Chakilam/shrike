@@ -22,7 +22,6 @@ from shrike.sidecar.probe import RISKY, UNSAFE, deref, operations
 from shrike_tests.func_generated import PARAMETER, methods_of, requestable
 
 MAX_SPEC = 5 * 1024 * 1024
-MAX_NODES = 200_000
 MAX_OPERATIONS = 300
 MAX_JOURNEYS = 30
 MAX_BODY = 16 * 1024
@@ -77,24 +76,6 @@ class Operation(Model):
 # --- reading the description ---------------------------------------------------------------------
 
 
-def _plain(value: Any, budget: list[int], depth: int = 0) -> Any:
-    """Plain JSON values only. YAML aliases can make a small file enormous, so nodes are counted while copying."""
-    budget[0] -= 1
-    if budget[0] < 0 or depth > 60:
-        raise ValueError("the description is too large or too deeply nested")
-    if isinstance(value, dict):
-        return {str(key)[:300]: _plain(item, budget, depth + 1) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_plain(item, budget, depth + 1) for item in value]
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
-
-
-def plain(value: Any) -> Any:
-    return _plain(value, [MAX_NODES])
-
-
 def read_spec(ctx: StepContext, files: list[str], gaps: list[str]) -> dict[str, Any] | None:
     for name in files:
         path = ctx.target / name
@@ -105,7 +86,7 @@ def read_spec(ctx: StepContext, files: list[str], gaps: list[str]) -> dict[str, 
                 raise ValueError("it is larger than 5 MiB")
             text = path.read_text(encoding="utf-8")
             data = json.loads(text) if name.endswith(".json") else yaml.safe_load(text)
-            spec = plain(data)
+            spec = p.plain(data)
             if isinstance(spec, dict) and isinstance(spec.get("paths"), dict):
                 return spec
             raise ValueError("it has no paths")

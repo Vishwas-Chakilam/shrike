@@ -7,7 +7,7 @@ llm:
   model: ${LLM_MODEL}
   max_cost_usd: 5.0
   max_tokens_total: 500000
-  # Without prices the cost is reported as unknown and only the token limit applies.
+  # max_cost_usd is a hard limit and needs both prices. Without them no request is sent. Use 0 for a local model.
   input_price_per_million: 1.0
   output_price_per_million: 4.0
 

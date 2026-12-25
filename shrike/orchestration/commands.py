@@ -363,7 +363,7 @@ def scan(
     stop_after: Annotated[LastPhase | None, typer.Option(help="Last phase to run. Clean-up, verification and the report "
                                                          "always follow. See: shrike phases")] = None,
     approve: Annotated[list[Action] | None, typer.Option(help="Approve an action in advance. Repeatable")] = None,
-    offline: Annotated[bool, typer.Option("--offline", help="No scanner may use the network")] = False,
+    offline: Annotated[bool, typer.Option("--offline", help="Scanners, models and telemetry may not leave this computer")] = False,
     target_url: Annotated[str | None, typer.Option(help="Also test this running application. Needs approval")] = None,
     config: Annotated[Path | None, typer.Option(help="Trusted config file, applied last")] = None,
     output: Output = None,

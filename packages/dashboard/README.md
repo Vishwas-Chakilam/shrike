@@ -25,8 +25,10 @@ to run in a terminal.
 ## How your findings stay private
 
 - It listens on 127.0.0.1 only, so other computers cannot reach it.
-- Each start makes a new random link. Opening it stores a cookie that scripts cannot read. Without it every page is refused.
-  Anyone who can use this computer and has the link can read your findings while the dashboard runs, so do not share it.
+- Each start makes a new random link that works once. Opening it stores a cookie that scripts cannot read. Without the cookie
+  every page is refused. For another browser, start the dashboard again.
+- Browsers send cookies to every port of a host. Another web server on this computer that you open in the same browser could
+  therefore read the cookie and use it while the dashboard runs. Stop the dashboard when you do not need it.
 - It checks the `Host` header and where each request comes from, so other web pages cannot read it through your browser. It
   accepts only GET.
 - Scan data is untrusted. Everything is escaped, and a strict content security policy blocks any script but its own.

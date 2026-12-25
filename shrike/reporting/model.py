@@ -7,11 +7,10 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from shrike.catalog import STEPS, exclusion, limits
 from shrike.config import Config
@@ -36,7 +35,7 @@ from shrike.contracts import (
 )
 from shrike.reporting.images import Screenshot, collect
 from shrike.reporting.text import clean_all, plural
-from shrike.store import Store
+from shrike.store import Store, installed_version
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -184,7 +183,8 @@ class Architecture(Model):
 class ReportData(Model):
     schema_name: str = "shrike-report"
     schema_version: str = SCHEMA_VERSION
-    shrike_version: str
+    shrike_version: str = Field(description="The version that ran the scan")
+    rendered_by: str = Field("", description="The version that wrote this file, which may be a later one")
     generated_at: str
     scan_id: str
     project: str
@@ -222,13 +222,6 @@ class ReportData(Model):
 
     def not_run(self) -> list[Coverage]:
         return [item for item in self.coverage if not item.ran]
-
-
-def tool_version() -> str:
-    try:
-        return version("shrike")
-    except PackageNotFoundError:
-        return "unknown"  # running from a checkout that was never installed
 
 
 # --- collecting ----------------------------------------------------------------------------------
@@ -584,7 +577,9 @@ def build(store: Store, scan_id: str) -> ReportData:
         config = Config.model_validate_json(scan["config"])
     except ValidationError:
         config = Config()
-        broken.append("The scan's saved configuration could not be read, so default settings are shown.")
+        config.report.include_evidence = False  # nobody can tell any more whether the user wanted it left out
+        broken.append("The scan's saved configuration could not be read, so default settings are shown and evidence is "
+                      "left out.")
 
     def load(name: str, model: type[M]) -> M | None:
         try:
@@ -636,8 +631,10 @@ def build(store: Store, scan_id: str) -> ReportData:
 
     project = config.project.name or _name(scan["target"])
     incomplete, not_checked = _missing(coverage, scan["status"])
+    incomplete += broken
     data = ReportData(
-        shrike_version=tool_version(), generated_at=generated, scan_id=scan_id, project=project,
+        shrike_version=scan["options"].get("shrike_version") or "unknown", rendered_by=installed_version(),
+        generated_at=generated, scan_id=scan_id, project=project,
         target=scan["target"], mode=scan["mode"], scan_status=scan["status"], created=scan["created"],
         scope=_scope(config, scan["options"]), complete=not incomplete, limited=limits(config.scan),
         incomplete_reasons=incomplete,

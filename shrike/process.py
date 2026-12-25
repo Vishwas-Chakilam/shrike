@@ -74,7 +74,12 @@ class HostProcess:
 
     def stop(self) -> None:
         if sys.platform == "win32" and self._job:
-            kernel32.TerminateJobObject(self._job, 1)
+            kernel32.TerminateJobObject(self._job, 1)  # every process the tool started, whatever its parent
+            try:
+                self.popen.wait(timeout=5)
+                return
+            except subprocess.TimeoutExpired:
+                pass
         kill_tree(self.popen)
 
     def close(self) -> None:
@@ -104,15 +109,18 @@ def kill_tree(process: subprocess.Popen[bytes]) -> None:
         return
     if sys.platform == "win32":
         system = os.environ.get("SYSTEMROOT", r"C:\Windows")
-        subprocess.run([rf"{system}\System32\taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
-                       capture_output=True, check=False)
+        try:
+            subprocess.run([rf"{system}\System32\taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                           capture_output=True, check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            process.kill()  # at least the tool itself; what it started is in the job, which `close` ends
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:  # not a group leader
             process.kill()
     try:
-        process.wait(timeout=15)
+        process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=15)

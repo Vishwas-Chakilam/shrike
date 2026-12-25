@@ -9,8 +9,9 @@ import typer
 
 from shrike.contracts import Severity
 from shrike.orchestration.display import markup, say
+from shrike.paths import same_folder
 from shrike.store import Store
-from shrike_quality.comparison import ENDED, Comparison, as_text, compare, previous, same_folder
+from shrike_quality.comparison import ENDED, Comparison, as_text, compare, previous
 
 app = typer.Typer(rich_markup_mode=None)
 

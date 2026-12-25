@@ -6,6 +6,7 @@ already had, and checks that did not run.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from shrike import catalog
@@ -24,6 +25,10 @@ from shrike.orchestration.runner import (
     unchecked_types,
 )
 from shrike.store import Store
+
+
+class UnknownStep(ValueError):
+    pass
 
 
 @dataclass
@@ -45,8 +50,24 @@ def _checked_something(store: Store, scan_id: str) -> bool:
     return any(examines(spec) and spec.name in rows and rows[spec.name]["status"] in RAN for spec in catalog.STEPS)
 
 
+def _absent(store: Store, scan_id: str, required: Sequence[str]) -> list[str]:
+    """Required steps that gave no result. A check that was not suitable for the project also counts: whoever asks for it
+    here wants to know. Raises ValueError for a name that no step has."""
+    rows = step_rows(store, scan_id)
+    absent = []
+    for name in required:
+        steps = [spec.name for spec in catalog.STEPS if spec.name == name or spec.name.startswith(f"{name}.")]
+        if not steps:
+            raise UnknownStep(f"{name} is not a step. See: shrike phases")
+        for step in steps:
+            status = rows[step]["status"] if step in rows else "not run"
+            if status not in RAN:
+                absent.append(f"{step}, which is required: {status}")
+    return absent
+
+
 def judge(store: Store, scan_id: str, fail_on: Severity, baseline: str | None = None,
-          allow_incomplete: bool = False) -> Verdict:
+          allow_incomplete: bool = False, required: Sequence[str] = ()) -> Verdict:
     scan = saved_config(store, scan_id).scan
     found = _blocking(store, scan_id, fail_on)
     # A finding that has become severe enough only now is not a known one. Neither is one that the baseline missed
@@ -69,4 +90,7 @@ def judge(store: Store, scan_id: str, fail_on: Severity, baseline: str | None = 
         verdict.code = 2
     elif (phases_left_out(scan) or untested) and not allow_incomplete:
         verdict.code = LIMITED
+    if absent := _absent(store, scan_id, required):
+        verdict.missing = [*absent, *verdict.missing]
+        verdict.code = verdict.code if verdict.code == 130 else 1
     return verdict

@@ -78,6 +78,7 @@ def test_scan_options_are_saved(created, project, tmp_path, capsys):
     assert (config.scan.mode, config.scan.interactive, config.scan.offline) == ("deep", False, True)
     assert config.scan.only == ["sast", "dast.zap"] and config.llm.max_cost_usd == 1.5
     assert config.security.pre_approved == [Action.BUILD_IMAGE] and config.report.formats == ["json", "csv"]
+    assert scan["options"].pop("shrike_version")
     assert scan["options"] == {"brd": str(brd.resolve()), "target_url": "http://localhost:8000",
                                "output": str(tmp_path / "out"), "fail_on": "medium"}
 

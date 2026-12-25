@@ -8,8 +8,9 @@ import re
 import shutil
 import sqlite3
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -30,6 +31,8 @@ CREATE TABLE IF NOT EXISTS steps (
   result TEXT, PRIMARY KEY (scan_id, name));
 CREATE TABLE IF NOT EXISTS findings (
   scan_id TEXT, finding_id TEXT, fingerprint TEXT, step TEXT, body TEXT, PRIMARY KEY (scan_id, fingerprint));
+CREATE TABLE IF NOT EXISTS observations (
+  scan_id TEXT, step TEXT, fingerprint TEXT, body TEXT, PRIMARY KEY (scan_id, step, fingerprint));
 CREATE TABLE IF NOT EXISTS approvals (
   scan_id TEXT, digest TEXT, action TEXT, agent TEXT, summary TEXT, status TEXT, created TEXT,
   answered TEXT, note TEXT, PRIMARY KEY (scan_id, digest));
@@ -38,8 +41,16 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE TABLE IF NOT EXISTS llm_usage (
   id INTEGER PRIMARY KEY, scan_id TEXT, at TEXT, agent TEXT, model TEXT, input_tokens INTEGER,
   output_tokens INTEGER, cost_usd REAL, ok INTEGER, duration_s REAL);
+CREATE TABLE IF NOT EXISTS llm_reserved (id INTEGER PRIMARY KEY, scan_id TEXT, at TEXT, tokens INTEGER, cost_usd REAL);
 """
 SCAN_ID = re.compile(r"^[0-9a-f]{12}$")
+
+
+def installed_version() -> str:
+    try:
+        return version("shrike")
+    except PackageNotFoundError:
+        return "unknown"  # running from a checkout that was never installed
 
 
 def _clean(value: Any) -> Any:
@@ -86,7 +97,8 @@ class Store:
         scan_id = uuid.uuid4().hex[:12]
         with self._db() as db:
             db.execute("INSERT INTO scans VALUES (?,?,?,?,?,?,?,?)",
-                       (scan_id, str(target), mode, "pending", now(), now(), config, json.dumps(options)))
+                       (scan_id, str(target), mode, "pending", now(), now(), config,
+                        json.dumps({"shrike_version": installed_version()} | options)))
         self.run_dir(scan_id).mkdir(parents=True, exist_ok=True)
         return scan_id
 
@@ -119,7 +131,7 @@ class Store:
         with self._db() as db:
             db.execute("PRAGMA secure_delete=ON")  # overwrite the old content instead of only unlinking it
             db.execute("BEGIN IMMEDIATE")
-            for table in ("steps", "findings", "approvals", "audit", "llm_usage", "scans"):
+            for table in ("steps", "findings", "observations", "approvals", "audit", "llm_usage", "llm_reserved", "scans"):
                 db.execute(f"DELETE FROM {table} WHERE scan_id=?", (scan_id,))
             db.execute("INSERT INTO audit (scan_id, at, agent, event, detail) VALUES (?,?,'user','scan.deleted','{}')",
                        (scan_id, now()))
@@ -145,14 +157,45 @@ class Store:
             db.execute("INSERT INTO steps VALUES (?,?,?,?,1,?,?,?) ON CONFLICT DO UPDATE SET "
                        "status=excluded.status, finished=excluded.finished, result=excluded.result",
                        (scan_id, name, agent, result.status.value, now(), now(), body))
-            db.execute("DELETE FROM findings WHERE scan_id=? AND step=?", (scan_id, name))
-            top = db.execute("SELECT MAX(CAST(SUBSTR(finding_id,8) AS INTEGER)) FROM findings WHERE scan_id=?",
-                             (scan_id,)).fetchone()[0] or 0
-            for finding in result.findings:
+            self._observe(db, scan_id, name, result.findings)
+
+    @staticmethod
+    def _observe(db: sqlite3.Connection, scan_id: str, step: str, findings: list[Finding]) -> None:
+        """Replace what this step saw, and only that. A problem that several steps saw is shown once, with the evidence
+        of all of them, and stays until none of them reports it. Its id does not change when a step runs again."""
+        mine = "scan_id=? AND step=?"
+        touched = {row[0]: True for row in db.execute(
+            f"SELECT fingerprint FROM observations WHERE {mine} UNION SELECT fingerprint FROM findings WHERE {mine}",
+            (scan_id, step) * 2)}
+        db.execute(f"DELETE FROM observations WHERE {mine}", (scan_id, step))
+        for finding in findings:
+            db.execute("INSERT INTO observations VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+                       (scan_id, step, finding.fingerprint, _json(finding)))
+            touched[finding.fingerprint] = True
+        shown = {row["fingerprint"]: row["finding_id"] for row in
+                 db.execute("SELECT fingerprint, finding_id FROM findings WHERE scan_id=?", (scan_id,))}
+        top = max((int(number[7:]) for number in shown.values()), default=0)
+        for fingerprint in touched:
+            seen = [(row["step"], Finding.model_validate_json(row["body"])) for row in db.execute(
+                "SELECT step, body FROM observations WHERE scan_id=? AND fingerprint=?", (scan_id, fingerprint))]
+            # The most severe view leads, then the name. Who finished first must not decide what the report shows.
+            seen.sort(key=lambda item: (-item[1].severity.rank, item[0]))
+            if not seen:
+                db.execute("DELETE FROM findings WHERE scan_id=? AND fingerprint=?", (scan_id, fingerprint))
+                continue
+            finding, *others = [item for _, item in seen]
+            for other in others:
+                finding.evidence += [item for item in other.evidence if item not in finding.evidence]
+            if fingerprint not in shown:
                 top += 1
-                finding.finding_id = f"SHRIKE-{top:03d}"
-                db.execute("INSERT INTO findings VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
-                           (scan_id, finding.finding_id, finding.fingerprint, name, _json(finding)))
+            finding.finding_id = shown.get(fingerprint) or f"SHRIKE-{top:03d}"
+            db.execute("INSERT INTO findings VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET step=excluded.step, "
+                       "body=excluded.body",
+                       (scan_id, finding.finding_id, fingerprint, seen[0][0], _json(finding)))
+        numbers = {row["fingerprint"]: row["finding_id"] for row in
+                   db.execute("SELECT fingerprint, finding_id FROM findings WHERE scan_id=?", (scan_id,))}
+        for finding in findings:
+            finding.finding_id = numbers[finding.fingerprint]
 
     def steps(self, scan_id: str) -> list[dict[str, Any]]:
         """Rows with `result` parsed to a StepResult (without findings) or None."""
@@ -166,9 +209,17 @@ class Store:
         return sorted(items, key=lambda item: (-item.severity.rank, item.finding_id))
 
     def finding_steps(self, scan_id: str) -> dict[str, str]:
-        """Fingerprint of each finding -> the step that reported it."""
+        """Fingerprint of each finding -> the step it is listed under."""
         rows = self._rows("SELECT fingerprint, step FROM findings WHERE scan_id=?", scan_id)
         return {row["fingerprint"]: row["step"] for row in rows}
+
+    def finding_reporters(self, scan_id: str) -> dict[str, list[str]]:
+        """Fingerprint of each finding -> every step that reported it. Scans of older versions kept only one."""
+        found = {fingerprint: [step] for fingerprint, step in self.finding_steps(scan_id).items()}
+        for row in self._rows("SELECT fingerprint, step FROM observations WHERE scan_id=? ORDER BY step", scan_id):
+            if row["fingerprint"] in found and row["step"] not in found[row["fingerprint"]]:
+                found[row["fingerprint"]].append(row["step"])
+        return found
 
     def update_finding(self, scan_id: str, finding: Finding) -> None:
         self.update_findings(scan_id, [finding])
@@ -211,13 +262,31 @@ class Store:
         return self._rows("SELECT * FROM audit WHERE scan_id=? ORDER BY id", scan_id)
 
     def record_llm(self, scan_id: str, agent: str, model: str, input_tokens: int, output_tokens: int,
-                   cost_usd: float | None, ok: bool, duration_s: float) -> None:
+                   cost_usd: float | None, ok: bool, duration_s: float, reservation: int = 0) -> None:
         # Providers report these numbers. An absurd one must still count against the budget, not crash the accounting.
         input_tokens, output_tokens = (min(max(int(count), 0), 2**53) for count in (input_tokens, output_tokens))
         with self._db() as db:
             db.execute("INSERT INTO llm_usage (scan_id, at, agent, model, input_tokens, output_tokens, cost_usd, "
                        "ok, duration_s) VALUES (?,?,?,?,?,?,?,?,?)",
                        (scan_id, now(), agent, model, input_tokens, output_tokens, cost_usd, int(ok), duration_s))
+            db.execute("DELETE FROM llm_reserved WHERE id=?", (reservation,))
+
+    def reserve_llm(self, scan_id: str, tokens: int, cost_usd: float,
+                    check: Callable[[list[dict[str, Any]], int, float], None]) -> int:
+        """Hold tokens and cost for one request. `check` gets what is used and held, and raises to refuse. The database
+        is locked meanwhile, so two processes cannot both take the last of a budget."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            used = [dict(row) for row in db.execute("SELECT * FROM llm_usage WHERE scan_id=?", (scan_id,))]
+            held = db.execute("SELECT COALESCE(SUM(tokens),0), COALESCE(SUM(cost_usd),0.0) FROM llm_reserved "
+                              "WHERE scan_id=?", (scan_id,)).fetchone()
+            check(used, held[0], held[1])
+            return db.execute("INSERT INTO llm_reserved (scan_id, at, tokens, cost_usd) VALUES (?,?,?,?)",
+                              (scan_id, now(), tokens, cost_usd)).lastrowid or 0
+
+    def release_llm(self, reservation: int) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM llm_reserved WHERE id=?", (reservation,))
 
     def llm_usage(self, scan_id: str) -> list[dict[str, Any]]:
         return self._rows("SELECT * FROM llm_usage WHERE scan_id=? ORDER BY id", scan_id)

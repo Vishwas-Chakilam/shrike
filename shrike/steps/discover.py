@@ -23,6 +23,7 @@ from shrike.discovery.packages import Packages
 from shrike.discovery.python_code import PythonProject
 from shrike.discovery.rails_routes import RailsRoutes
 from shrike.gateway import Cancelled
+from shrike.source_state import SEEN, SeenFiles, stamp
 
 JS_LANGUAGES = {"JavaScript", "TypeScript"}
 SERVED = {"web", "api", "graphql"}
@@ -99,6 +100,7 @@ def run(ctx: StepContext) -> StepResult:
     gaps = tree.coverage_gaps()
     tests = {file.rel for file in tree.files if file.is_test}
     path = ctx.save("manifest", manifest)
+    ctx.save(SEEN, SeenFiles(files={file.rel: stamp(file.path) for file in tree.files}))
     transitive = sum(is_transitive(item) for item in manifest.dependencies)
     kinds = ", ".join(manifest.app_types) or "unknown type"
     return StepResult(

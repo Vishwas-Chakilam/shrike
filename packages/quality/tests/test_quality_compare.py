@@ -248,3 +248,29 @@ def test_nothing_to_compare_with(scan, capsys):
     assert main(["compare", "ffff"]) == 2
     running = scan({}, status="running")
     assert main(["compare", only.scan_id, running.scan_id]) == 1 and "has not ended" in capsys.readouterr().err
+
+
+def test_a_finding_that_vanished_behind_a_new_gap_is_not_fixed(scan):
+    old = scan({"sca.osv": (FAILED, [finding("a")], [], "Known gap")})
+    new = scan({"sca.osv": (PASSED, [], [], "Known gap", "requirements.txt could not be read")})
+    result = compare(new.store, old.scan_id, new.scan_id)
+    assert not result.fixed and "0 fixed" in result.summary and "1 not checked again" in result.summary
+    assert "requirements.txt" in result.not_checked_again[0].reason
+    same = scan({"sca.osv": (PASSED, [], [], "Known gap")})
+    assert titles(compare(new.store, old.scan_id, same.scan_id).fixed) == ["a"], "it was found despite this gap"
+
+
+def test_a_finding_of_two_steps_is_fixed_only_if_both_ran(scan):
+    old = scan({"sca.osv": (FAILED, [finding("a")], []), "sca.trivy": (FAILED, [finding("a")], [])})
+    new = scan({"sca.osv": (PASSED, [], []), "sca.trivy": (ERROR, [], [])})
+    result = compare(new.store, old.scan_id, new.scan_id)
+    assert not result.fixed and "sca.trivy now" in result.not_checked_again[0].reason
+
+
+@pytest.mark.parametrize("after", [
+    [test_case("t", CaseStatus.PARTIAL)], [test_case("t"), test_case("t", CaseStatus.BLOCKED)], []])
+def test_a_test_that_no_longer_passes_fully_is_named(scan, after):
+    old = scan({"func.existing": (PASSED, [], [test_case("t")])})
+    result = compare(old.store, old.scan_id, scan({"func.existing": (PASSED, [], after)}).scan_id)
+    assert [item.title for item in result.not_run_again] == ["t"] and not result.stopped_passing
+    assert "without a full result now: 1" in result.summary

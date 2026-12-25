@@ -47,7 +47,8 @@ class LLMConfig(Model):
     api_key: str = Field("${LLM_API_KEY}", description="A ${ENV_VAR} or openbao: reference, never a literal key")
     model: str = "${LLM_MODEL}"
     temperature: float = 0.1
-    max_cost_usd: float = Field(5.0, ge=0)
+    max_cost_usd: float | None = Field(None, ge=0, description="Hard limit for one scan, which needs both prices. Left out: "
+                                       "5 dollars if the prices are known, otherwise only max_tokens_total limits a scan")
     max_tokens_total: int = Field(500_000, ge=0)
     input_price_per_million: float | None = None
     output_price_per_million: float | None = None
@@ -75,7 +76,7 @@ class ScanConfig(Model):
     types: list[str] = Field([], description="Specific scan: kinds of check such as sast. See `shrike types`")
     stop_after: Literal["discover", "static", "plan", "provision", "dynamic"] | None = Field(
         None, description="Last phase to run. Cleanup, verification and the report always follow")
-    offline: bool = Field(False, description="No scanner may contact the network")
+    offline: bool = Field(False, description="No scanner, model or telemetry may contact another computer")
 
 
 class SandboxConfig(Model):
@@ -238,6 +239,27 @@ def _project_scan(own: Any, project: Any, warnings: list[str]) -> dict[str, Any]
     return accepted
 
 
+def _unordered(value: Any) -> Any:
+    return sorted(map(str, value)) if isinstance(value, list) else value
+
+
+def _project_report(own: Any, project: Any, warnings: list[str]) -> dict[str, Any]:
+    """A project may ask for less evidence in reports, never for more than the user allows."""
+    if project is None:
+        return {}
+    if not isinstance(project, dict):
+        raise ConfigError("report in the project's shrike.yaml must be a mapping")
+    own = own if isinstance(own, dict) else {}
+    accepted = dict(project)
+    if own.get("include_evidence", True) is not True and accepted.get("include_evidence", False) is not False:
+        del accepted["include_evidence"]
+        warnings.append("Ignored report.include_evidence in the project's shrike.yaml: only you can turn evidence on again")
+    warnings += [f"The project's shrike.yaml changes the report: {key} = {str(value)[:80]}"
+                 for key, value in accepted.items() if _unordered(value) != _unordered(own.get(key, ReportConfig.model_fields[key].get_default()
+                                                                                   if key in ReportConfig.model_fields else None))]
+    return accepted
+
+
 def load(target: Path | None = None, explicit: Path | None = None) -> tuple[Config, list[str]]:
     """Return the effective config and warnings about ignored project settings."""
     warnings: list[str] = []
@@ -253,6 +275,7 @@ def load(target: Path | None = None, explicit: Path | None = None) -> tuple[Conf
             warnings.append(f"Ignored untrusted sections in the project's shrike.yaml: {', '.join(ignored)}")
         allowed = {key: value for key, value in project.items() if key in PROJECT_SECTIONS}
         allowed["scan"] = _project_scan(data.get("scan"), allowed.get("scan"), warnings)
+        allowed["report"] = _project_report(data.get("report"), allowed.get("report"), warnings)
         data = _merge(data, allowed)
     if explicit:
         data = _merge(data, _read(explicit))

@@ -30,5 +30,12 @@
 
 ### Changed
 
+- A finding counts as fixed only if every check that reported it ran again without new gaps. A problem that two scanners report keeps the evidence of both.
+- `max_cost_usd` and `--max-cost` are hard limits, also across several workers. **They now need both model prices**: without prices, set 0 for a local model or remove the limit.
+- `--offline` now also keeps remote models and telemetry from being used.
+- A project's `shrike.yaml` can no longer turn on evidence that you turned off.
+- `shrike ci gate --baseline` refuses a scan of another project, and `--require` names checks that must have run.
+- Evidence without a checksum no longer verifies a finding. Reports name files that changed during the scan, and the version that ran it.
+- The dashboard link works once.
 - **The licence is now proprietary.** Version 0.1 was published under the MIT License. See [LICENSE](LICENSE).
 - The old form, `shrike --target DIR --output DIR`, still works and still needs no other programs.

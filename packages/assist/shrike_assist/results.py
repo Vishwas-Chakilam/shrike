@@ -205,14 +205,14 @@ def compare(store: Store, before_id: str, after_id: str, limit: int = 40) -> tup
     before = {item.fingerprint: item for item in store.findings(before_id)
               if item.status is not FindingStatus.FALSE_POSITIVE}
     after = {item.fingerprint: item for item in store.findings(after_id)}
-    origin, later_origin = store.finding_steps(before_id), store.finding_steps(after_id)
+    origin, later_origin = store.finding_reporters(before_id), store.finding_steps(after_id)
     groups: dict[str, list[Json]] = {name: [] for name in ("not_found_any_more", "not_confirmed", "still_there", "new",
                                                            "now_judged_false_positive")}
     for fingerprint, finding in before.items():
         item = brief(finding) | {"finding_id": f"{finding.finding_id} in {before_id}"}
         later = after.get(fingerprint)
         if later is None:
-            doubt = _doubt(origin[fingerprint], before_steps, after_steps)
+            doubt = next(filter(None, (_doubt(name, before_steps, after_steps) for name in origin[fingerprint])), "")
             groups["not_confirmed" if doubt else "not_found_any_more"].append(item | ({"why": doubt} if doubt else {}))
         elif later.status is FindingStatus.FALSE_POSITIVE:
             groups["now_judged_false_positive"].append(item | {"why": cut(later.status_reason, 300)})

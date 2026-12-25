@@ -5,7 +5,8 @@ from __future__ import annotations
 from shrike.catalog import STEPS
 from shrike.context import StepContext
 from shrike.contracts import CaseStatus, Evidence, StepResult, StepStatus, TestCase
-from shrike_quality.comparison import SELF, Comparison, as_text, compare, previous, same_folder
+from shrike.paths import same_folder
+from shrike_quality.comparison import SELF, Comparison, as_text, compare, previous
 
 SHOWN = 10
 
@@ -65,5 +66,5 @@ def _gaps(result: Comparison) -> list[str]:
     if result.not_checked_before:
         gaps.append(f"{len(result.not_checked_before)} findings were not checked before, so they may not be new")
     if result.not_run_again:
-        gaps.append(f"{len(result.not_run_again)} tests that passed in the last scan gave no result in this one")
+        gaps.append(f"{len(result.not_run_again)} tests that passed in the last scan gave no full result in this one")
     return gaps + result.notes

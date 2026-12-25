@@ -51,6 +51,7 @@ def render(store: Store, scan_id: str, formats: Iterable[str], output_dir: Path 
             written.append(_write(output / f"report.{name}", content))
         except Exception as error:  # noqa: BLE001 - one broken format must not cost the reader the others
             failures[name] = f"{type(error).__name__}: {error}"[:500]
+            (output / f"report.{name}").unlink(missing_ok=True)  # an older one would pass for this result
     if failures:
         raise RenderError(failures, written)
     return written

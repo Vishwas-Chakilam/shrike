@@ -43,7 +43,12 @@ The command ends with 0 when the summary was written, whatever the scan found.
 shrike ci gate SCAN_ID --fail-on medium
 shrike ci gate SCAN_ID --new-only --baseline EARLIER_SCAN_ID
 shrike ci gate SCAN_ID --allow-incomplete
+shrike ci gate SCAN_ID --require sast --require func.existing
 ```
+
+The baseline must be an earlier scan of the same folder and the same `--target-url`. If the project has moved, add `--moved`.
+`--require` names checks that must have given a result, by step (`shrike phases` lists them). A skipped or unsupported check
+then fails the gate.
 
 | Code | Meaning |
 | --- | --- |

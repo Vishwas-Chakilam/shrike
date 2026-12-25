@@ -128,12 +128,13 @@ def read_settings(config: LLMConfig) -> _Settings:
 
 class OpenAICompatible:
     def __init__(self, config: LLMConfig, gateway: Gateway, store: Store, scan_id: str,
-                 advisor: Advisor | None = None) -> None:
+                 advisor: Advisor | None = None, offline: bool = False) -> None:
         self.config = config
         self.gateway = gateway
         self.store = store
         self.scan_id = scan_id
         self.advisor = advisor
+        self.offline = offline
         self._advised: set[str] = set()
         self.warnings = price_warnings(config)
         self._cost_unknown = False
@@ -141,6 +142,8 @@ class OpenAICompatible:
     def complete[M: BaseModel](self, agent: str, purpose: str, instructions: str, untrusted: dict[str, str],
                                schema: type[M]) -> M:
         settings = read_settings(self.config)
+        if self.offline and not settings.local:
+            raise LLMUnavailable("This is an offline scan, so only a model on this computer may be used")
         session = _Session(self, settings, agent)
         output_tokens = min(MAX_OUTPUT_TOKENS, max(1, self.config.context_window // 4))
         room = self.config.context_window - output_tokens - CORRECTION_TOKENS

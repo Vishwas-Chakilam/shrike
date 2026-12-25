@@ -10,6 +10,7 @@ import hashlib
 import json
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -103,6 +104,8 @@ def export(config: Config, store: Store, scan_id: str) -> bool:
         return False
     if not endpoint.startswith(("http://", "https://")):
         raise ExportError("observability.otlp_endpoint must be an http(s) URL")
+    if config.scan.offline and urlsplit(endpoint).hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ExportError("This is an offline scan, so nothing was sent to another computer")
     secret = resolve(config.observability.authorization)
     headers = {"Authorization": secret} if secret else {}
     try:

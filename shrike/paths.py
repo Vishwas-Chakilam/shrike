@@ -25,6 +25,10 @@ def real(path: Path) -> Path:
     return Path(resolved)
 
 
+def same_folder(one: str, other: str) -> bool:
+    return os.path.normcase(os.path.normpath(one)) == os.path.normcase(os.path.normpath(other))
+
+
 def is_remote(value: str) -> bool:
     r"""True for `\\server\share`, `//server/share`, `\\?\` and `\\.\` spellings.
 

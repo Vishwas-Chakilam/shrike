@@ -103,7 +103,8 @@ class Scans:
         settings.scan.interactive = False
         settings.security.pre_approved = []  # what a person approved for their own scans is not for an assistant to use
         if self.max_cost is not None:
-            settings.llm.max_cost_usd = min(self.max_cost, settings.llm.max_cost_usd)
+            own = settings.llm.max_cost_usd
+            settings.llm.max_cost_usd = self.max_cost if own is None else min(self.max_cost, own)
         settings = Config.model_validate(settings.model_dump())
         options = {"brd": None, "target_url": None, "output": None, "fail_on": "high", "started_by": STARTED_BY}
         scan_id = store.create_scan(folder, mode, settings.model_dump_json(), options)

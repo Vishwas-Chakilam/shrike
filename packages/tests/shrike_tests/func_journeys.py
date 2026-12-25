@@ -440,7 +440,7 @@ def _run(ctx: StepContext, target: p.Target, login: p.Login | None) -> StepResul
         if isinstance(found, StepResult):
             return found
         try:
-            live = plan.plain(found.get("openapi"))
+            live = p.plain(found.get("openapi"))
         except (ValueError, RecursionError):
             live = None
             gaps.append("The API description that the application serves is too large and was not used")

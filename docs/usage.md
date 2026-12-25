@@ -63,7 +63,7 @@ Useful options:
 shrike scan . --only sast --only sca.osv       # just these checks
 shrike scan . --brd requirements.pdf           # test against requirements (PDF, DOCX, Markdown or text)
 shrike scan . --target-url https://staging.example.com   # also test a running application
-shrike scan . --offline                        # no scanner may use the network
+shrike scan . --offline                        # scanners, models and telemetry stay on this computer
 shrike scan . --format html --output ./out     # choose formats and copy the reports
 ```
 
@@ -115,7 +115,7 @@ With `--non-interactive`, or when the `CI` variable is set, Shrike never waits. 
 
 ### Build pipelines
 
-`shrike ci init` writes a pull request pipeline for GitHub, GitLab or Azure. You fill in where your Shrike release is, because Shrike is on no package index, and you provide a Linux runner with the scanners. `shrike ci summary` writes a short Markdown result that names what was not tested, and `shrike ci gate` judges a finished scan again, for example only by findings that an earlier scan did not have.
+`shrike ci init` writes a pull request pipeline for GitHub, GitLab or Azure. You fill in where your Shrike release is, because Shrike is on no package index, and you provide a Linux runner with the scanners. `shrike ci summary` writes a short Markdown result that names what was not tested, and `shrike ci gate` judges a finished scan again, for example only by findings that an earlier scan of the same project did not have, or with `--require func.existing` for checks that must have given a result.
 
 ## Configuration
 
@@ -146,7 +146,7 @@ shrike config llm --input-price 1.0 --output-price 4.0 --max-cost 5
 shrike config llm test
 ```
 
-Prices are in US dollars per million tokens. Without them, unless the provider reports its own cost, the cost is shown as unknown and `--max-cost` cannot stop a scan. The `llm.max_tokens_total` limit still applies.
+Prices are in US dollars per million tokens. `--max-cost` is a hard limit, so it needs both prices: without them no request is sent. Use 0 for a model on your own computer. If you set neither prices nor a limit, the cost is shown as unknown and only `llm.max_tokens_total` limits a scan. If a scan crashes during a request, that request keeps counting at its highest possible cost, because the provider may have billed it.
 
 ### Traces (optional)
 
@@ -210,9 +210,9 @@ Shrike has no telemetry of its own. This is what it, and the programs it runs fo
 | Trivy's database registry | A download request | Dependency and infrastructure checks, unless `--offline` |
 | Container registries | Image names | When an image is missing |
 | Package registries, and whatever a project's build contacts | Package names, and anything the build itself sends | After you approve an install or a build |
-| Your language model provider | Parts of your source code, documents and tool output, with known secret patterns masked | Only if you configure one. `--offline` does not turn this off |
+| Your language model provider | Parts of your source code, documents and tool output, with known secret patterns masked | Only if you configure one. With `--offline`, only a model on this computer is used |
 | Your `--target-url` | Test requests | After you approve it |
-| Your OpenTelemetry receiver | Step names, statuses, timings, finding counts, token counts and cost | Only if you configure one |
+| Your OpenTelemetry receiver | Step names, statuses, timings, finding counts, token counts and cost | Only if you configure one. With `--offline`, only a receiver on this computer |
 | Your OpenBao or Vault server | Requests for the secrets you reference | Only if you use such a reference |
 
 ## Known limitations

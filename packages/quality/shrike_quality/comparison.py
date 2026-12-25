@@ -5,7 +5,6 @@ A missing finding proves nothing if its check did not run, so every step is judg
 
 from __future__ import annotations
 
-import os
 import re
 from collections import defaultdict
 from collections.abc import Collection
@@ -14,6 +13,7 @@ from typing import Any
 from shrike.catalog import BY_NAME
 from shrike.config import Config
 from shrike.contracts import CaseStatus, Finding, FindingStatus, Model, Severity, StepStatus, TestCase
+from shrike.paths import same_folder
 from shrike.store import Store
 
 SELF = "quality.regression"
@@ -80,11 +80,9 @@ class Comparison(Model):
             parts.append(f"{len(self.not_checked_again)} not checked again")
         if self.not_checked_before:
             parts.append(f"{len(self.not_checked_before)} not checked before")
+        if self.not_run_again:
+            parts.append(f"tests without a full result now: {len(self.not_run_again)}")
         return ", ".join(parts)
-
-
-def same_folder(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.normpath(one)) == os.path.normcase(os.path.normpath(other))
 
 
 def previous(store: Store, scan_id: str) -> str | None:
@@ -101,6 +99,7 @@ class _Scan:
         self.config = Config.model_validate_json(self.row["config"])
         self.steps = {row["name"]: row for row in store.steps(scan_id) if row["name"] not in skip}
         self.origin = store.finding_steps(scan_id)
+        self.reporters = store.finding_reporters(scan_id)
         self.findings = {item.fingerprint: item for item in store.findings(scan_id)
                          if self.origin[item.fingerprint] not in skip}
 
@@ -184,8 +183,17 @@ def _compare_steps(old: _Scan, new: _Scan, other_app: set[str], result: Comparis
             result.compared.append(name)
             known = set(old.steps[name]["result"].coverage_gaps)
             if gaps := [gap for gap in new.steps[name]["result"].coverage_gaps if gap not in known]:
-                result.notes.append(f"{name} names gaps that it did not name before, so a finding may only look fixed: "
+                result.notes.append(f"{name} names gaps that it did not name before, so its missing findings count as not checked again: "
                                     f"{'; '.join(gaps[:3])}")
+
+
+def _doubt(old: _Scan, new: _Scan, step: str) -> str:
+    """Why the silence of this step does not show that its old findings are gone. "" if it does."""
+    if reason := new.why_not(step):
+        return f"{step} now: {reason}"
+    known = set(old.steps[step]["result"].coverage_gaps) if step in old.steps and old.steps[step]["result"] else set()
+    fresh = [gap for gap in new.steps[step]["result"].coverage_gaps if gap not in known]
+    return f"{step} now leaves something out: {fresh[0]}" if fresh else ""
 
 
 def _compare_findings(old: _Scan, new: _Scan, other_app: set[str], result: Comparison) -> None:
@@ -210,8 +218,8 @@ def _compare_findings(old: _Scan, new: _Scan, other_app: set[str], result: Compa
             continue
         if step in other_app:
             result.not_checked_again.append(old.item(finding, OTHER_APP))
-        elif reason := new.why_not(step):
-            result.not_checked_again.append(old.item(finding, f"{step} now: {reason}"))
+        elif reason := next(filter(None, (_doubt(old, new, name) for name in old.reporters[key])), ""):
+            result.not_checked_again.append(old.item(finding, reason))
         elif _by_model(finding):
             result.not_checked_again.append(old.item(finding, BY_MODEL))
         else:
@@ -227,9 +235,11 @@ def _compare_cases(old: dict[tuple[str, str], list[TestCase]], new: dict[tuple[s
         after = new.get((step, name), [])
         if failed := next((case for case in after if case.status is CaseStatus.FAILED), None):
             result.stopped_passing.append(CaseItem(step=step, title=failed.title, detail=failed.detail))
-        elif all(case.status in {CaseStatus.BLOCKED, CaseStatus.SKIPPED} for case in after):
+        elif weaker := next((case for case in after if case.status is not CaseStatus.PASSED), None):
             result.not_run_again.append(CaseItem(step=step, title=before[0].title,
-                                                 detail=after[0].detail if after else "Not part of the new scan"))
+                                                 detail=f"Now {weaker.status.value}: {weaker.detail}"))
+        elif not after:
+            result.not_run_again.append(CaseItem(step=step, title=before[0].title, detail="Not part of the new scan"))
 
 
 def as_text(result: Comparison) -> str:
@@ -257,7 +267,7 @@ def as_text(result: Comparison) -> str:
     section("Dismissed", findings(result.dismissed))
     section("Not checked again, so not known to be fixed", findings(result.not_checked_again))
     section("Not checked before, so not known to be new", findings(result.not_checked_before))
-    section("Tests that passed then and gave no result now", tests(result.not_run_again))
+    section("Tests that passed then and gave no full result now", tests(result.not_run_again))
     section("Checks that were not compared", [f"{gap.step}  {gap.reason}" for gap in result.not_compared])
     section("Notes", result.notes)
     return "\n".join(lines) + "\n"

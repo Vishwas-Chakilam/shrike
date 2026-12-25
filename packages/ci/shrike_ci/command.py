@@ -13,7 +13,7 @@ import typer
 from shrike.contracts import Severity
 from shrike.orchestration.display import markup, safe, say
 from shrike.orchestration.runner import LIMITED, is_finished
-from shrike.paths import is_remote
+from shrike.paths import is_remote, same_folder
 from shrike.store import Store
 from shrike_ci import gate as gates
 from shrike_ci import pipeline
@@ -129,6 +129,19 @@ def summary(
     say(f"Wrote the summary of scan {chosen} to {markup(output)}")
 
 
+def _check_baseline(store: Store, old: str, new: str, moved: bool) -> None:
+    """Two projects can share a finding, such as a flaw in the same library. Neither may excuse the other."""
+    order = [row["scan_id"] for row in store.scans()]  # newest first, also within one second
+    if not is_finished(store, old) or order.index(old) < order.index(new):
+        raise typer.BadParameter("must be an earlier scan that has ended", param_hint="--baseline")
+    before, after = store.scan(old), store.scan(new)
+    if not moved and not same_folder(before["target"], after["target"]):
+        raise typer.BadParameter(f"is a scan of another folder, {before['target']}. If it is the same project, add --moved",
+                                 param_hint="--baseline")
+    if before["options"].get("target_url") != after["options"].get("target_url"):
+        raise typer.BadParameter("tested another application, because its --target-url differs", param_hint="--baseline")
+
+
 @app.command()
 def gate(
     scan_id: ScanId = None,
@@ -139,6 +152,9 @@ def gate(
     baseline: Annotated[str | None, typer.Option(metavar="SCAN_ID", help="Earlier scan for --new-only")] = None,
     allow_incomplete: Annotated[bool, typer.Option("--allow-incomplete", help="Let a scan pass although some checks "
                                                    "did not run")] = False,
+    require: Annotated[list[str] | None, typer.Option(metavar="STEP", help="A check that must have given a result, such as "
+                                                      "func.existing or sca. Can be repeated")] = None,
+    moved: Annotated[bool, typer.Option("--moved", help="The --baseline scan is of this project, in another folder")] = False,
 ) -> None:
     """Judge a scan that has already ended, with exit codes for pipelines.
 
@@ -155,10 +171,12 @@ def gate(
     old = _pick(store, baseline, "--baseline") if baseline is not None else None
     if old == chosen:
         raise typer.BadParameter("is the scan to judge itself, so nothing would be new", param_hint="--baseline")
-    if old and (not is_finished(store, old) or store.scan(old)["created"] > store.scan(chosen)["created"]):
-        raise typer.BadParameter("must be an earlier scan that has ended", param_hint="--baseline")
+    if old:
+        _check_baseline(store, old, chosen, moved)
     try:
-        verdict = gates.judge(store, chosen, fail_on, old, allow_incomplete)
+        verdict = gates.judge(store, chosen, fail_on, old, allow_incomplete, require or [])
+    except gates.UnknownStep as error:
+        raise typer.BadParameter(str(error), param_hint="--require") from None
     except ValueError:
         raise _fail(UNREADABLE) from None
     for item in verdict.blocking[:SHOWN]:

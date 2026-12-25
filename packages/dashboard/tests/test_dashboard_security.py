@@ -64,11 +64,21 @@ def test_it_listens_on_this_computer_only(serve):
 
 def test_the_token_is_exchanged_for_a_strict_cookie(serve):
     page = serve()
-    reply = page.ask(f"/?token={page.server.token}", signed_in=False)
+    token = page.server.token
+    reply = page.ask(f"/?token={token}", signed_in=False)
     cookie = reply.headers["Set-Cookie"]
     assert reply.status == 200 and "HttpOnly" in cookie and "SameSite=Strict" in cookie
-    assert page.server.token not in cookie + reply.text and page.server.session in cookie
+    assert token not in cookie + reply.text and page.server.session in cookie
     assert page.ask("/", signed_in=False, Cookie=cookie.split(";")[0]).status == 200
+
+
+def test_the_link_works_once(serve):
+    page = serve()
+    token = page.server.token
+    assert page.ask(f"/?token={token}", signed_in=False).status == 200
+    for given in (token, ""):
+        reply = page.ask(f"/?token={given}", signed_in=False)
+        assert reply.status == 403 and "Set-Cookie" not in reply.headers
 
 
 @pytest.mark.parametrize("headers", [

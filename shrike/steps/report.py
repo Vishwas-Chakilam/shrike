@@ -25,6 +25,14 @@ def run(ctx: StepContext) -> StepResult:
     try:
         written = render(ctx.store, ctx.scan_id, formats)
     except RenderError as error:
+        # The reports that could be written say how the scan ended. With this step failed, it did not complete.
+        row = next((row for row in ctx.store.steps(ctx.scan_id) if row["name"] == "report"), None)
+        if row and row["status"] == "running" and ctx.store.scan(ctx.scan_id)["status"] == "completed":
+            ctx.store.set_scan_status(ctx.scan_id, "incomplete")
+            try:
+                render(ctx.store, ctx.scan_id, [name for name in formats if name not in error.failures])
+            except RenderError as again:
+                error = again
         return StepResult(status=StepStatus.ERROR, summary=f"{len(error.written)} of {len(formats)} reports written",
                           reason=redact(str(error)), artifacts=names(error.written), coverage_gaps=gaps)
     return StepResult(status=StepStatus.COMPLETED, summary=f"Wrote {', '.join(path.name for path in written)}",

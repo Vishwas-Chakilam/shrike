@@ -27,7 +27,7 @@ An agent cannot run anything itself. It hands a structured request to the gatewa
 ## Parts that others may talk to
 
 - **Feature packages** are part of Shrike and run with the same rights as its core. Only the packages listed in `shrike/packages.py` are loaded, and what their agents may do is set in the gateway, not in the package. A scanned project cannot add one. Install wheels only from your own release, because Shrike is on no public index.
-- **The dashboard** (`shrike dashboard`) only reads. It listens on 127.0.0.1, checks the `Host` header, and needs the secret link that the command prints. Anyone on this computer who has the link can read your findings until you stop it.
+- **The dashboard** (`shrike dashboard`) only reads. It listens on 127.0.0.1, checks the `Host` header, and needs the secret link that the command prints. The link signs in one browser and is then worthless. Browsers send the resulting cookie to every port of 127.0.0.1, so another web server on this computer that you open in the same browser could read it. Stop the dashboard when you do not need it.
 - **The assistant server** (`shrike assistant serve`) works over standard input and output, without a network port. It scans only the folders named when it is started. It cannot approve, cancel or configure anything, and it ignores actions you approved in advance for your own scans. An assistant that can also run commands on your computer can run `shrike` itself, which Shrike cannot prevent.
 - **Skills** are advice added to a language model's instructions. They come from Shrike's packages and `$SHRIKE_HOME/skills`, never from the scanned project, and cannot grant an action or decide a finding. Read a skill before you add it.
 

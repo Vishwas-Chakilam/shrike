@@ -11,6 +11,7 @@ import os
 import secrets
 import socket
 import sys
+import threading
 from email.message import Message
 from functools import cached_property
 from http.cookies import CookieError, SimpleCookie
@@ -53,10 +54,19 @@ class Dashboard(ThreadingHTTPServer):
         self.store = store
         self.pages = Pages(store)
         self.token = secrets.token_urlsafe(32)
+        self._signing_in = threading.Lock()
         self.session = secrets.token_urlsafe(32)  # not the token, which may stay behind in the browser's history
         super().__init__((HOST, port), Handler)
         # Browsers send cookies to every port of a host, so two dashboards need different names.
         self.cookie = f"shrike_{self.server_port}"
+
+    def redeem(self, given: str) -> bool:
+        """The link signs in one browser. It may stay in a history or a screenshot, so it must be worthless afterwards."""
+        with self._signing_in:
+            valid = bool(self.token) and _same(given, self.token)
+            if valid:
+                self.token = ""
+        return valid
 
     def server_bind(self) -> None:
         if exclusive := getattr(socket, "SO_EXCLUSIVEADDRUSE", None):
@@ -175,13 +185,13 @@ class Handler(BaseHTTPRequestHandler):
             query = dict(parse_qsl(address.query[:MAX_QUERY], max_num_fields=10))
         except ValueError:
             raise BadRequest("The address is not valid.") from None
-        if address.path == "/" and "token" in query and _same(query["token"], self.server.token):
+        if address.path == "/" and "token" in query and self.server.redeem(query["token"]):
             # A page instead of a redirect: after a link from another site, browsers withhold strict cookies on redirects.
             cookie = f"{self.server.cookie}={self.server.session}; HttpOnly; SameSite=Strict; Path=/"
             return self._send(200, self._pages.templates.get_template("welcome.html.j2").render(), Set_Cookie=cookie)
         if not self._signed_in() or self._from_elsewhere():
             return self._message(403, "This page is private", "Open the link that the command below prints. Each start makes "
-                                 "a new link, and older ones stop working.", "shrike dashboard")
+                                 "a new link that works once, for one browser.", "shrike dashboard")
         self._route([unquote(part) for part in address.path.split("/")[1:]], query)
 
     @cached_property

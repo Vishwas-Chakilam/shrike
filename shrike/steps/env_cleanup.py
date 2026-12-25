@@ -14,7 +14,7 @@ from pathlib import Path
 
 from shrike.config import ConfigError, resolve
 from shrike.context import StepContext
-from shrike.contracts import Finding, StepResult, StepStatus
+from shrike.contracts import Action, Decision, Finding, StepResult, StepStatus
 from shrike.gateway import GatewayError, ToolUnavailable
 from shrike.paths import discard, real
 from shrike.redaction import mask_private_keys, redact, register_secret
@@ -81,7 +81,7 @@ def _containers(ctx: StepContext) -> StepResult:
             found = cleanup(ctx.gateway)
         left = built_images(ctx.gateway)
     except ToolUnavailable as error:
-        if ctx.app() is None:
+        if ctx.app() is None and not _began(ctx):
             return StepResult(status=StepStatus.SKIPPED, summary="Nothing to clean up", reason=str(error))
         return StepResult(status=StepStatus.ERROR, summary="Sandbox containers may still be running",
                           reason=f"{error}. Remove containers named {ctx.gateway.network}-* once Docker is back")
@@ -94,6 +94,14 @@ def _containers(ctx: StepContext) -> StepResult:
     return StepResult(status=StepStatus.COMPLETED, coverage_gaps=gaps,
                       summary=f"Removed {len(first)} sandbox containers and {removed} images",
                       metrics={"containers_removed": len(first), "images_removed": removed})
+
+
+def _began(ctx: StepContext) -> bool:
+    """Was anything allowed that leaves containers or images behind? The application is recorded only once it answers, so
+    after a crash before that, only the audit log knows. It has every permission from before the tool starts."""
+    creating = {Action.RUN_ISOLATED.value, Action.BUILD_IMAGE.value}
+    return any(row["event"] == f"policy.{Decision.ALLOW.value}" and json.loads(row["detail"]).get("action") in creating
+               for row in ctx.store.audit_log(ctx.scan_id))
 
 
 # --- the application's logs ----------------------------------------------------------------------
