@@ -7,7 +7,7 @@ name = "shrike-web"
 version = "0.2.0"
 description = "The running application: sandbox, API, HTTP security and browser"
 requires-python = ">=3.12"
-license = "LicenseRef-Proprietary"
+license = "MIT"
 authors = [{ name = "Vishwas Chakilam" }]
 classifiers = ["Private :: Do Not Upload"]
 dependencies = ["shrike==0.2.0"]

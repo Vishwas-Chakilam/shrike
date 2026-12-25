@@ -6,11 +6,12 @@
 </picture>
 
 [![CI](https://github.com/Vishwas-Chakilam/shrike/actions/workflows/ci.yml/badge.svg)](https://github.com/Vishwas-Chakilam/shrike/actions/workflows/ci.yml)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-2EA44F)](LICENSE)
 ![Python 3.12 or later](https://img.shields.io/badge/python-3.12%2B-3776AB)
 ![Windows and Linux](https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-555)
 ![Beta](https://img.shields.io/badge/status-beta-E8A33D)
 
-**One command tests the security and the quality of your project, on your own computer, and tells you honestly what it could not check.**
+**Open source security and quality testing for your own projects. One command, on your own computer, and an honest answer about what it could not check.**
 
 [Quick start](#quick-start) · [A real result](#a-real-result) · [What it tests](#what-it-tests) · [How it works](#how-it-works) · [Usage guide](docs/usage.md) · [Roadmap](docs/roadmap.md)
 
@@ -26,6 +27,7 @@ A scanner reads your code. A test suite runs your application. A review asks whe
 - **Evidence, not guesses.** A finding is called *verified* only when something was observed or two independent tools agree. Everything else is marked for a person to review.
 - **Honest gaps.** A check that was skipped, blocked or crashed is never shown as passed. Every report starts with what was not checked.
 - **Safe by design.** It never changes your source code. Your application runs in containers without internet access, and every risky action needs your approval.
+- **Free to use, change and build on.** Shrike is open source under the MIT licence, also for commercial work. No account, no telemetry, no paid tier.
 - **Works without an AI model, better with one.** Any OpenAI-compatible provider can help with planning, test ideas and explanations. It can never approve an action or decide that something is safe.
 
 ## Quick start
@@ -190,6 +192,6 @@ Every feature is a package with its own code, tests and README. You can work on 
 
 ## Contributing and licence
 
-[CONTRIBUTING.md](CONTRIBUTING.md) gets you from a clone to a tested change. [CHANGELOG.md](CHANGELOG.md) lists what is new.
+Contributions are welcome: a false alarm you report, a missed problem, a rule for your language, or a whole new package. [CONTRIBUTING.md](CONTRIBUTING.md) gets you from a clone to a tested change. [CHANGELOG.md](CHANGELOG.md) lists what is new.
 
-See [LICENSE](LICENSE) for the terms, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the components Shrike uses.
+Shrike is released under the [MIT licence](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the components it uses, which have their own licences.

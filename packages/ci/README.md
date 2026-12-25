@@ -12,7 +12,7 @@ This prints the file and asks before it writes `.github/workflows/shrike.yml`, `
 
 The pipeline does not work until you do two things:
 
-1. **Fill in `SHRIKE_WHEELS`**, a directory on the runner with a Shrike release: its wheels, `requirements.txt` and `SHA256SUMS`. Shrike is private and on no package index, so `pip install shrike` would fetch nothing, or something that is not Shrike. The pipeline checks the checksums and installs these files only.
+1. **Fill in `SHRIKE_WHEELS`**, a directory on the runner with a Shrike release: its wheels, `requirements.txt` and `SHA256SUMS`. Shrike is on no package index, so `pip install shrike` would fetch nothing, or something that is not Shrike. The pipeline checks the checksums and installs these files only.
 2. **Provide a Linux runner** of your own with Python 3.12, the Temporal CLI and the scanners that `shrike doctor` lists. Hosted runners do not have them. Run one job at a time on each machine, because jobs would share the local Temporal server.
 
 Do not run your own runners for pull requests from people you do not trust. Anyone who can change the pipeline file in a pull request can run commands on the runner.

@@ -50,5 +50,6 @@ Checklist:
 - `tests/fixtures/cleanapp` still gives no findings, and `tests/fixtures/webshop` still gives its known ones.
 - A check that did not run is never reported as passed. The user reads why.
 - New permissions are in `shrike/gateway.py` or `shrike/toolspecs.py`, as narrow as possible, with a test that shows what stays refused.
+- Your contribution is released under the [MIT licence](LICENSE), like the rest of Shrike.
 - Rules, texts and sample code are your own work, or their licence allows this use and is named in the pull request.
 - Messages are in short, plain English.

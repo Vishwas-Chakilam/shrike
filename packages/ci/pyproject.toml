@@ -7,7 +7,7 @@ name = "shrike-ci"
 version = "0.2.0"
 description = "Run Shrike in a build pipeline and summarise results for a pull request"
 requires-python = ">=3.12"
-license = "LicenseRef-Proprietary"
+license = "MIT"
 authors = [{ name = "Vishwas Chakilam" }]
 classifiers = ["Private :: Do Not Upload"]
 dependencies = ["shrike==0.2.0"]

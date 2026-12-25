@@ -7,7 +7,7 @@ name = "shrike-quality"
 version = "0.2.0"
 description = "API fuzzing, and what changed since the last scan"
 requires-python = ">=3.12"
-license = "LicenseRef-Proprietary"
+license = "MIT"
 authors = [{ name = "Vishwas Chakilam" }]
 classifiers = ["Private :: Do Not Upload"]
 dependencies = ["shrike==0.2.0"]

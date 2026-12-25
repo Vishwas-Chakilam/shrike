@@ -46,5 +46,5 @@ Shrike is a working beta for supervised use: a developer runs it, reads the repo
 
 ## Decisions for the owner
 
-- The licence and the way Shrike is distributed (17).
+- Whether to publish the packages on an index such as PyPI, and under which names (17). The licence is MIT.
 - An address for security reports, an outside security test, and a certificate to sign releases.

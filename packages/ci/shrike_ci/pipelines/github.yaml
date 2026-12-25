@@ -2,7 +2,7 @@
 #
 # Fill in before the first run:
 #   SHRIKE_WHEELS  a directory on the runner with a Shrike release: its wheels, requirements.txt and SHA256SUMS.
-#                  Shrike is private and on no package index. Never install the name "shrike" from an index.
+#                  Shrike is on no package index. Never install the name "shrike" from an index.
 #   runs-on        a self-hosted Linux runner with Python 3.12, the Temporal CLI and the scanners that `shrike doctor`
 #                  lists. GitHub's own runners do not have them. Give each machine one job at a time.
 # Do not run self-hosted runners for pull requests from people you do not trust.

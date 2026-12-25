@@ -2,7 +2,7 @@
 #
 # Fill in before the first run:
 #   SHRIKE_WHEELS  a directory on the agent with a Shrike release: its wheels, requirements.txt and SHA256SUMS.
-#                  Shrike is private and on no package index. Never install the name "shrike" from an index.
+#                  Shrike is on no package index. Never install the name "shrike" from an index.
 #   pool           a pool of your own Linux agents with Python 3.12, the Temporal CLI and the scanners that
 #                  `shrike doctor` lists. Microsoft's agents do not have them. Give each machine one job at a time.
 # `pr` works for GitHub and Bitbucket. For Azure Repos it is ignored: add this pipeline as a build validation policy.

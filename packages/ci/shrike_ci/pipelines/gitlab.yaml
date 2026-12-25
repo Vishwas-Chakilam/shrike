@@ -2,7 +2,7 @@
 #
 # Fill in before the first run:
 #   SHRIKE_WHEELS  a directory on the runner with a Shrike release: its wheels, requirements.txt and SHA256SUMS.
-#                  Shrike is private and on no package index. Never install the name "shrike" from an index.
+#                  Shrike is on no package index. Never install the name "shrike" from an index.
 #   tags           a Linux runner of your own with a shell executor, Python 3.12, the Temporal CLI and the scanners that
 #                  `shrike doctor` lists. GitLab's shared runners do not have them. Give each machine one job at a time.
 # Do not run your own runners for merge requests from people you do not trust.
