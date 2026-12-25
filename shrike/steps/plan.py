@@ -65,7 +65,7 @@ def run(ctx: StepContext) -> StepResult:
     supplied = any(item.origin == "supplied" for item in requirements.requirements)
     eligible = [step for step in specs
                 if step.optional and step.section in ADVISABLE_SECTIONS and step.name not in reasons
-                and not _chosen(ctx, step) and not (supplied and step.name in {"func.generated", "api.contract"})]
+                and not _chosen(ctx, step) and not step.types & set(ctx.config.scan.types) and not (supplied and step.name in {"func.generated", "api.contract"})]
     order = [step.name for step in specs]
     source, note, ignored = "deterministic", "", 0
     if eligible and manifest is not None:

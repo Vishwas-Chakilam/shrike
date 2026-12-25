@@ -15,6 +15,11 @@ security:
   # Answers these questions with yes in advance, for every scan that uses this file.
   pre_approved: [install_dependencies]
 
+# Accounts of the application under test. The second one lets Shrike check that one user cannot read what belongs to another.
+test_accounts:
+  - {name: buyer, login_path: /login, username: buyer@example.com, password: "${BUYER_PASSWORD}"}
+  - {name: seller, login_path: /login, username: seller@example.com, password: "${SELLER_PASSWORD}"}
+
 sandbox:
   memory: 2g
   cpus: 2.0

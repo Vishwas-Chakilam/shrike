@@ -19,13 +19,16 @@ from shrike.contracts import AppRuntime, Manifest, StepResult, StepStatus
 from shrike.gateway import ApprovalRequired
 from shrike.paths import real
 from shrike.redaction import redact
-from shrike.sandbox import Sandbox, SandboxError, tail
+from shrike.sandbox import Sandbox, SandboxError, cleanup, tail
+from shrike_web import app_settings
 from shrike_web import provisioning as p
 
 SERVER_TYPES = {"web", "api", "graphql", "service", "microservices"}
 DB_PASSWORD = "SHRIKE_DB_PASSWORD"
 COMMON_PORTS = [8000, 8080, 3000, 5000, 80, 5173, 4200, 8501, 7860, 4000, 9000]
 READY_SECONDS = 120
+LOG_BYTES = 1024 * 1024
+GENERATED = "generated.Dockerfile"
 SLICE_SECONDS = 15  # between slices the container state is checked, so a crash is reported at once
 
 
@@ -53,7 +56,8 @@ class Backing:
 
 
 def run(ctx: StepContext) -> StepResult:
-    (ctx.run_dir / "state" / "app_runtime.json").unlink(missing_ok=True)  # never leave a stale one after a retry
+    for stale in ("state/app_runtime.json", "provision/used.json"):  # left by an earlier attempt
+        (ctx.run_dir / stale).unlink(missing_ok=True)
     if ctx.options.get("target_url"):
         return StepResult(status=StepStatus.SKIPPED, summary="Testing a URL supplied by the user",
                           reason="target_url was given, so nothing needs to be built or started")
@@ -64,25 +68,33 @@ def run(ctx: StepContext) -> StepResult:
                           reason="No web application, API or service was found; libraries and CLIs do not need one")
     sandbox = Sandbox(ctx.gateway, "environment")
     sandbox.check()
+    synthetic = p.Synthetic(ctx.scan_id)
     try:
         if ctx.config.scan.offline:
             raise p.NotRunnable("scan.offline is set, but building the application needs the network")
-        synthetic = p.Synthetic(ctx.scan_id)
         staged = p.stage(ctx, synthetic, gaps)
         running = _start(ctx, sandbox, manifest, staged, synthetic, gaps)
         ready = _wait(ctx, sandbox, running, manifest)
     except (p.NotRunnable, SandboxError) as error:
+        logs = _logs(ctx, sandbox)
+        missing = _missing(ctx, logs, synthetic)
+        try:
+            app_settings.ask(ctx, missing, synthetic)
+        except ApprovalRequired:
+            cleanup(ctx.gateway, _containers(sandbox))  # an answer can take days
+            raise
+        reason = redact(str(error))
+        if missing:
+            reason = f"{reason.rstrip('. ')}. {app_settings.needs(missing)}"
         return StepResult(status=StepStatus.BLOCKED, summary="The application could not be started",
-                          reason=redact(str(error)), coverage_gaps=gaps, artifacts=_logs(ctx, sandbox))
+                          reason=reason, coverage_gaps=gaps, artifacts=logs)
     if isinstance(ready, StepResult):
         return ready.model_copy(update={"coverage_gaps": gaps})
     owner, base_url = running.owners[ready["url"]], target.without_default_port(ready["url"])
     others = [url for url in running.urls if running.owners[url] != owner]
     if others and running.essential:
         gaps.append(f"Dynamic steps test {base_url} only; also published: {', '.join(dict.fromkeys(others))}")
-    if synthetic.withheld:
-        gaps.append("Variables without a safe value were left empty (document them in .env.example): "
-                    + ", ".join(sorted(synthetic.withheld)[:20]))
+    gaps += app_settings.guessed(synthetic)
     ctx.save("app_runtime", AppRuntime(network=ctx.gateway.network, containers=running.containers,
                                        base_url=base_url, image=running.images.get(owner),
                                        health_path=ready.get("health"), html=ready.get("html")))
@@ -177,6 +189,13 @@ def _built(ctx: StepContext) -> list[str]:
     return json.loads(record.read_text(encoding="utf-8")) if record.is_file() else []
 
 
+def _missing(ctx: StepContext, logs: list[str], synthetic: p.Synthetic) -> list[str]:
+    """Settings the containers' logs ask for."""
+    text = "\n".join((ctx.run_dir / name).read_text(encoding="utf-8", errors="replace") for name in logs)
+    known = {item.name for item in ctx.manifest().env_vars} | synthetic.withheld | synthetic.made_up
+    return app_settings.named_in(text, known)
+
+
 def _build_error(log: str) -> str:
     if match := re.search(r'"?/?(\S*\.env\S*?|\S+\.(?:pem|key))"?: not found', log):
         return f"it copies {match[1].strip(chr(34))}, which Shrike does not hand to containers"
@@ -228,7 +247,17 @@ def _start_compose(ctx: StepContext, sandbox: Sandbox, source: Path, staged: Pat
             requests.append(lambda i=image, d=dockerfile, c=context: _build(ctx, sandbox, i, d, c))  # type: ignore[misc]
         else:
             requests.append(lambda i=image: sandbox.ensure_image(i))  # type: ignore[misc]
+    declared = {key for service in project.services.values() for key in service.get("environment") or {}}
+    values: dict[str, str] = {}
+    requests.append(lambda: values.update(app_settings.supplied(
+        ctx, declared | synthetic.made_up | synthetic.withheld, gaps)))
     _in_turn(requests)
+    synthetic.made_up -= set(values)
+    synthetic.withheld -= set(values)
+    p.record_images(ctx, [p.UsedImage(
+        name, str(service["image"]), built=name in project.builds,
+        bases=p.base_images(_read(project.builds[name][0])) if name in project.builds else [])
+        for name, service in project.services.items()])
 
     def score(name: str) -> tuple[bool, bool, bool, str]:
         front = re.search(r"(?i)web|front|ui|nginx|proxy|gateway|caddy|traefik|app", name)
@@ -250,8 +279,14 @@ def _start_compose(ctx: StepContext, sandbox: Sandbox, source: Path, staged: Pat
     sandbox.ensure_network()
     sandbox.docker(["compose", "-f", file, "-p", project_name, "down", "--volumes", "--remove-orphans"],
                    "Remove what an earlier attempt started")
-    outcome = sandbox.docker(["compose", "-f", file, "-p", project_name, "up", "--detach", "--pull", "never",
-                              "--no-build"], "Start the application and its databases", 900)
+    with_values = p.with_supplied(project, values, synthetic) if values else None
+    synthetic.made_up -= set(values)  # looking a value up counts as making it up
+    try:
+        outcome = sandbox.docker(["compose", "-f", str(with_values or file), "-p", project_name, "up", "--detach",
+                                  "--pull", "never", "--no-build"], "Start the application and its databases", 900)
+    finally:
+        if with_values:
+            with_values.unlink(missing_ok=True)
     if outcome.exit_code or outcome.timed_out:
         raise p.NotRunnable("Services did not start: " + _diagnose(ctx, sandbox)
                             + redact(tail(outcome.stderr_path, 600)).strip())
@@ -275,7 +310,7 @@ def _dockerfile(ctx: StepContext, manifest: Manifest, staged: Path, gaps: list[s
         gaps += [f"{files[0]}: dropped {item}" for item in dropped]
         return copy, staged if nested else path.parent
     text, context = _generate(staged, manifest)
-    path = real(ctx.run_dir) / "provision" / "generated.Dockerfile"
+    path = real(ctx.run_dir) / "provision" / GENERATED
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
     gaps.append("The project has no Dockerfile, so Shrike generated one; the result may differ from production")
@@ -400,8 +435,13 @@ def _start_dockerfile(ctx: StepContext, sandbox: Sandbox, manifest: Manifest, do
     if missing := {item.name for item in manifest.data_stores if p.DATASTORE.search(item.name)
                    and not any(store.kind in item.name.lower() for store in backing)}:
         gaps.append(f"Data stores that were not started: {', '.join(sorted(missing))}")
+    values: dict[str, str] = {}
     _in_turn([lambda: _build(ctx, sandbox, image, dockerfile, context),
-              *[(lambda i=store.image: sandbox.ensure_image(i)) for store in backing]])  # type: ignore[misc]
+              *[(lambda i=store.image: sandbox.ensure_image(i)) for store in backing],  # type: ignore[misc]
+              lambda: values.update(app_settings.supplied(ctx, names | synthetic.made_up, gaps))])
+    p.record_images(ctx, [
+        p.UsedImage("app", image, dockerfile.name == GENERATED, True, p.base_images(_read(dockerfile))),
+        *[p.UsedImage(store.kind, store.image, by_shrike=True) for store in backing]])
 
     config = _image_config(sandbox, image)
     preset = dict(item.partition("=")[::2] for item in config.get("Env") or [])
@@ -415,6 +455,10 @@ def _start_dockerfile(ctx: StepContext, sandbox: Sandbox, manifest: Manifest, do
         value = synthetic.lookup(name) if value is None else value
         if value:
             environment[name] = value
+    environment |= values
+    connected = {name for name in names if _connect(name, backing, synthetic)}
+    synthetic.made_up -= {DB_PASSWORD, *connected, *values}
+    synthetic.withheld -= set(values)
     ports = _exposed(config)
     chosen = preset.get("PORT") or environment.get("PORT") or (str(ports[0]) if ports else "8000")
     if "PORT" not in preset:
@@ -505,7 +549,7 @@ def _diagnose(ctx: StepContext, sandbox: Sandbox) -> str:
     for name in _containers(sandbox):
         if not _exited(sandbox, name) and last:
             continue
-        text = redact(sandbox.logs(name.removeprefix(f"{sandbox.network}-")))
+        text = _log(sandbox, name)
         for pattern, message in MISSING:
             if match := re.search(pattern, text):
                 return f"{name.removeprefix(sandbox.network + '-')}: {message.format(match[1])}. "
@@ -514,11 +558,23 @@ def _diagnose(ctx: StepContext, sandbox: Sandbox) -> str:
     return f"Last log lines: {last}. " if last else "The containers logged nothing. "
 
 
+def _log(sandbox: Sandbox, container: str, lines: int = 200) -> str:
+    """The end of a container's log, masked. Docker's raw output on disk is masked as well: it may hold real settings."""
+    outcome = sandbox.docker(["logs", "--tail", str(lines), container], "Collect container logs")
+    texts = []
+    for path in map(Path, (outcome.stdout_path, outcome.stderr_path)):
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - LOG_BYTES))
+            texts.append(redact(stream.read().decode("utf-8", "replace")))
+        path.write_text(texts[-1], encoding="utf-8")
+    return "".join(text[-20_000:] for text in texts)
+
+
 def _logs(ctx: StepContext, sandbox: Sandbox) -> list[str]:
     paths = []
     for name in _containers(sandbox):
         suffix = name.removeprefix(f"{sandbox.network}-")
         if not suffix.startswith("wait-"):
-            evidence = ctx.evidence("container_log", f"Log of {suffix}", f"{suffix}.log", sandbox.logs(suffix, 500))
+            evidence = ctx.evidence("container_log", f"Log of {suffix}", f"{suffix}.log", _log(sandbox, name, 500))
             paths.append(str(evidence.artifact))
     return paths

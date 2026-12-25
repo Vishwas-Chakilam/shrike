@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,9 @@ HEALTHCHECKS = (
 )
 
 
+RUN_FILE = "compose.run.yaml"  # env.cleanup removes it too, in case Shrike was killed while it existed
+
+
 class NotRunnable(Exception):
     """The target cannot be started. The message names exactly what is missing."""
 
@@ -65,9 +68,11 @@ class Synthetic:
         self.scan_id = scan_id
         self.examples: dict[str, str] = {}
         self.withheld: set[str] = set()
+        self.made_up: set[str] = set()
         self._replaced: dict[str, str] = {}
 
     def secret(self, name: str) -> str:
+        self.made_up.add(name)
         return "shrike-" + hashlib.sha256(f"{self.scan_id}\0{name.upper()}".encode()).hexdigest()[:40]
 
     def _swap(self, name: str, value: str) -> str:
@@ -422,6 +427,26 @@ def sanitize_compose(ctx: StepContext, normalized: dict[str, Any], staged: Path,
     return project
 
 
+def with_supplied(project: ComposeProject, values: dict[str, str], synthetic: Synthetic) -> Path:
+    """The compose file with the user's own settings filled in. The caller deletes it as soon as Docker has read it."""
+    document = yaml.safe_load(project.file.read_text(encoding="utf-8"))
+    environments = {name: service.setdefault("environment", {}) for name, service in document["services"].items()}
+    for name, value in values.items():
+        text, invented = value.replace("$", "$$"), synthetic.secret(name)
+        used = False
+        for environment in environments.values():
+            for key, old in environment.items():
+                if key == name:
+                    environment[key], used = text, True
+                elif invented in str(old):  # KEY: ${NAME}
+                    environment[key], used = str(old).replace(invented, text), True
+        for service in project.builds if not used else ():  # nothing mentions it, but the log asked for it
+            environments[service][name] = text
+    path = project.file.with_name(RUN_FILE)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return path
+
+
 def _mount(mount: Any, staged: Path, volumes: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     if not isinstance(mount, dict) or not mount.get("target") or not (str(mount["target"])
                                                                       + str(mount.get("source", ""))).isprintable():
@@ -523,6 +548,21 @@ def base_images(text: str) -> list[str]:
                 for reference in re.findall(r"(?:^|,)from=([^,]+)", options):
                     note(reference)
     return found
+
+
+@dataclass
+class UsedImage:
+    """An image the application runs from. image.scan and the gateway read this from provision/used.json."""
+
+    service: str
+    image: str
+    by_shrike: bool = False  # Shrike chose the image, or for a built one its base, because the project names none
+    built: bool = False
+    bases: list[str] = field(default_factory=list)
+
+
+def record_images(ctx: StepContext, images: list[UsedImage]) -> None:
+    ctx.store.save_text(ctx.scan_id, "provision/used.json", json.dumps([asdict(item) for item in images], indent=1))
 
 
 def adapt_dockerfile(text: str, arguments: dict[str, str], stage_name: str | None) -> str:

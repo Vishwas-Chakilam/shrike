@@ -1,0 +1,26 @@
+{% extends "scan.html.j2" %}
+{% block content %}
+<p>Nothing on this page passed. It lists what this scan cannot tell you.</p>
+{% set outside = view.steps|selectattr("out_of_scope")|list %}
+{% set later = view.steps|selectattr("status", "in", ["not_run", "running", "waiting"])|list if view.active else [] %}
+<h2>In scope, but without a result</h2>
+{% if view.problems %}{{ parts.steps(view.problems) }}{% else %}<p>None{{ " so far" if view.active }}.</p>{% endif %}
+<h2>Skipped or not supported</h2>
+{% if view.quiet %}{{ parts.steps(view.quiet) }}{% else %}<p>None{{ " so far" if view.active }}.</p>{% endif %}
+{% if later %}<h2>Still to come</h2>{{ parts.steps(later) }}{% endif %}
+<h2>Not examined by steps that ran</h2>
+{% set partial = view.steps|selectattr("ran")|selectattr("gaps")|list %}
+{% for step in partial %}
+<h3>{{ step.title }}</h3>
+<ul>{% for gap in step.gaps %}<li class="text">{{ gap }}</li>{% endfor %}</ul>
+{% else %}<p>No step reported a gap.</p>{% endfor %}
+{% if outside %}
+<h2>Out of scope</h2>
+<p>Left out by the mode, the settings or the plan of this scan.</p>
+{{ parts.steps(outside) }}
+{% endif %}
+{% if not view.active %}
+<h2>General limits</h2>
+<ul>{% for line in data.limitations %}<li class="text">{{ line }}</li>{% endfor %}</ul>
+{% endif %}
+{% endblock %}

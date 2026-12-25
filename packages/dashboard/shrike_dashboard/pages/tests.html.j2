@@ -1,0 +1,16 @@
+{% extends "scan.html.j2" %}
+{% block content %}
+{% if page.total %}
+<p>{% for name, count in results.items() %}{{ parts.status(name) if name != "failed" else parts.tag("bad", "failed") }} {{ count }} {% endfor %}</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Tests"><table>
+<thead><tr><th scope="col">Result</th><th scope="col">Test</th><th scope="col">Type</th><th scope="col">Detail</th></tr></thead><tbody>
+{% for case in page.items %}
+<tr><td>{{ parts.status(case.status.value) if case.status.value != "failed" else parts.tag("bad", "failed") }}</td><td class="wide text"><strong>{{ case.title }}</strong><br><span class="soft">{{ case.case_id }}</span></td><td>{{ case.category }}</td>
+<td class="wide text">{{ case.detail }}{% if case.evidence %}<details><summary>Evidence</summary>{{ parts.proofs(case.evidence, href) }}</details>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{{ parts.pager(page) }}
+{% else %}
+<div class="empty"><h2>{{ "No test has a result yet" if view.active else "No test produced a result" }}</h2><p>This is not a pass. <a href="/scans/{{ view.scan_id }}/progress">See which steps ran</a></p></div>
+{% endif %}
+{% endblock %}

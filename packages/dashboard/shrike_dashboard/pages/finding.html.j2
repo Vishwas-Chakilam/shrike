@@ -1,0 +1,10 @@
+{% extends "scan.html.j2" %}
+{% block title %}{{ item.finding_id }}: {{ item.title }}{% endblock %}
+{% block content %}
+<p><a href="/scans/{{ view.scan_id }}/findings">All findings of this scan</a></p>
+<article class="card">
+<h2>{{ item.title }}</h2>
+<p>{{ parts.severity(item.severity.value) }} {{ parts.judged(item.status.value) }} <span class="soft">{{ item.finding_id }}, {{ item.category }}</span></p>
+{{ parts.finding(item, data, href) }}
+</article>
+{% endblock %}

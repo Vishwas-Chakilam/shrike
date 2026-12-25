@@ -160,6 +160,10 @@ def _test_suites(facts: Facts, python: PythonProject) -> None:
                   _test_folder(file)] += 1
         elif name.endswith("_spec.rb"):
             found["rspec", _test_folder(file)] += 1
+        elif re.fullmatch(r"test_.*\.rb|.*_test\.rb", name) and name != "test_helper.rb":
+            found["minitest", _test_folder(file)] += 1
+        elif re.search(r"Tests?\.(cs|fs|vb)$", name):
+            found["dotnet test", _test_folder(file)] += 1
         elif name in {"phpunit.xml", "phpunit.xml.dist"}:
             found["phpunit", file.folder or "."] += 1
         elif file.suffix == ".rs" and file.is_test:

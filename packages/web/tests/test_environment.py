@@ -6,14 +6,27 @@ from uuid import uuid4
 
 import pytest
 import yaml
-from shrike_web import dast_passive, dast_zap, env_provision, ui_browser
+from shrike_web import app_settings, dast_passive, dast_zap, env_provision, ui_browser
 from shrike_web import provisioning as p
 
 from shrike import target
 from shrike.config import Config, ScanConfig, SecurityConfig
-from shrike.contracts import Action, AppRuntime, Endpoint, Located, Manifest, StepStatus, ToolRequest
+from shrike.contracts import (
+    Action,
+    AppRuntime,
+    Endpoint,
+    Finding,
+    Located,
+    Manifest,
+    Severity,
+    StepResult,
+    StepStatus,
+    ToolOutcome,
+    ToolRequest,
+)
 from shrike.gateway import ApprovalRequired
 from shrike.paths import tree_digest
+from shrike.redaction import redact
 from shrike.sandbox import Sandbox, cleanup
 from shrike.steps import env_cleanup
 
@@ -125,6 +138,158 @@ def discard(ctx):
 
 def logged(log, label):
     return json.loads(re.search(rf"^{label} (.*)$", log, re.MULTILINE)[1])
+
+
+# --- settings the application needs ---------------------------------------------------------------
+
+SECRET_VALUE = 'k9"Zq$7\\vB2 xW'  # needs every kind of escaping
+INTERACTIVE = Config(security=SecurityConfig(pre_approved=[Action.BUILD_IMAGE, Action.PULL_IMAGE]))
+UNATTENDED = INTERACTIVE.model_copy(update={"scan": ScanConfig(interactive=False)})
+
+
+def on_disk(ctx):
+    return b"".join(path.read_bytes() for path in ctx.store.root.rglob("*") if path.is_file())
+
+
+def test_logs_name_missing_settings():
+    known = {"API_TOKEN", "LEVEL"}
+    for log, names in (("KeyError: 'PAY_KEY'", ["PAY_KEY"]), ("ERROR value is required", []),
+                       ("Error: Missing required variable", []), ("env var API_TOKEN", ["API_TOKEN"]),
+                       ("LEVEL must be set", ["LEVEL"]), ("api_token\n  Field required [type=missing]", ["API_TOKEN"])):
+        assert app_settings.named_in(log, known) == names, log
+
+
+def test_the_question_is_asked_once_and_holds_names_only(make_ctx, monkeypatch):
+    monkeypatch.setenv("SHRIKE_APP_PAY_KEY", SECRET_VALUE)
+    ctx, synthetic = make_ctx(config=INTERACTIVE), p.Synthetic("x")
+    synthetic.lookup("SESSION_SECRET")
+    with pytest.raises(ApprovalRequired) as asked:
+        app_settings.ask(ctx, ["PAY_KEY"], synthetic)
+    assert "PAY_KEY, SESSION_SECRET" in asked.value.summary and f"shrike resume {ctx.scan_id}" in asked.value.summary
+    with pytest.raises(ApprovalRequired):  # still open
+        app_settings.supplied(ctx, [], [])
+    ctx.store.answer_approval(ctx.scan_id, asked.value.decision.request_digest, True)
+    assert app_settings.supplied(ctx, [], []) == {"PAY_KEY": SECRET_VALUE}
+    app_settings.ask(ctx, ["PAY_KEY"], synthetic)  # does not ask again
+    assert SECRET_VALUE.encode() not in on_disk(ctx)
+    assert SECRET_VALUE not in redact(f"x {SECRET_VALUE} y")
+
+
+def test_nobody_is_asked_in_an_unattended_scan(make_ctx):
+    ctx = make_ctx(config=UNATTENDED)
+    app_settings.ask(ctx, ["PAY_KEY"], p.Synthetic("x"))
+    assert ctx.store.approvals(ctx.scan_id) == [] and app_settings.supplied(ctx, ["PAY_KEY"], []) == {}
+
+
+def test_a_refusal_or_an_unmaskable_value_is_a_gap(make_ctx, monkeypatch):
+    monkeypatch.setenv("SHRIKE_APP_PAY_KEY", "abc")
+    monkeypatch.setenv("SHRIKE_APP_OTHER", "not declared by the project")
+    ctx, gaps = make_ctx(config=INTERACTIVE), []
+    with pytest.raises(ApprovalRequired) as asked:
+        app_settings.supplied(ctx, ["PAY_KEY"], gaps)
+    assert "OTHER" not in asked.value.summary
+    ctx.store.answer_approval(ctx.scan_id, asked.value.decision.request_digest, False)
+    assert app_settings.supplied(ctx, ["PAY_KEY"], gaps) == {} and "not used" in gaps[0]
+    approved = make_ctx(config=Config(security=SecurityConfig(pre_approved=[Action.PROVIDE_CREDENTIALS])))
+    assert app_settings.supplied(approved, ["PAY_KEY"], gaps) == {} and "shorter" in gaps[1]
+
+
+def test_supplied_values_reach_the_right_compose_services(make_ctx):
+    ctx = make_ctx()
+    synthetic = p.Synthetic(ctx.scan_id)
+    path = ctx.run_dir / "provision" / "compose.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump({"services": {
+        "web": {"environment": {"PAY_KEY": "old", "URL": f"https://u:{synthetic.secret('PAY_KEY')}@x"}},
+        "db": {"environment": {"USER": "x"}}}}), encoding="utf-8")
+    project = p.ComposeProject(path, {}, builds={"web": (path, path)})
+    run_file = p.with_supplied(project, {"PAY_KEY": "a$b", "UNDECLARED": "value"}, synthetic)
+    services = yaml.safe_load(run_file.read_text(encoding="utf-8"))["services"]
+    assert services["web"]["environment"] == {"PAY_KEY": "a$$b", "URL": "https://u:a$$b@x", "UNDECLARED": "value"}
+    assert services["db"]["environment"] == {"USER": "x"} and "a$$b" not in path.read_text(encoding="utf-8")
+
+
+# --- logs from the time of the tests ---------------------------------------------------------------
+
+
+@pytest.fixture
+def after_tests(make_ctx, monkeypatch):
+    """Run env.cleanup's log collection on an invented container log. Each entry is (second, text)."""
+    def start(entries, exchange, state="running 0 false"):
+        ctx = make_ctx()
+        ctx.save("app_runtime", AppRuntime(network="n", containers=[f"{ctx.gateway.network}-app"], base_url="http://x"))
+        proof = ctx.evidence("http", "GET /fail", "api-001.txt", exchange)
+        finding = Finding(fingerprint="f" * 64, category="API", title="t", severity=Severity.MEDIUM, scanner="s",
+                          evidence=[proof])
+        ctx.store.step_finished(ctx.scan_id, "api.contract", "api", StepResult(
+            status=StepStatus.FAILED, summary="", findings=[finding]))
+
+        def docker(self, args, purpose, timeout_s=120, jsonrpc=()):
+            out = ctx.run_dir / f"{args[0]}.out"
+            out.write_text(state if args[0] == "inspect" else "".join(
+                f"2026-12-25T10:00:{second:012.9f}Z {text}\n" for second, text in entries), encoding="utf-8")
+            (ctx.run_dir / "err").write_text("", encoding="utf-8")
+            return ToolOutcome(exit_code=0, stdout_path=str(out), stderr_path=str(ctx.run_dir / "err"), duration_s=0)
+
+        monkeypatch.setattr(Sandbox, "docker", docker)
+        gaps = []
+        saved = env_cleanup._logs(ctx, gaps)
+        env_cleanup._logs(ctx, [])  # a retry adds nothing
+        return ctx, (ctx.run_dir / saved[0]).read_text(encoding="utf-8"), ctx.store.findings(ctx.scan_id)[0].evidence[1:], gaps
+    return start
+
+
+FAILED = "GET /fail?x=1 HTTP/1.1\nHost: x\n\nHTTP/1.1 500 Internal Server Error\n\noops"
+TRACE = [(5.0, "Traceback (most recent call last):"), (5.0, '  File "app.py", line 3'), (5.0, f"KeyError: password={FAKE}")]
+
+
+def test_a_server_error_gets_the_log_of_its_request(after_tests):
+    noise = [(9 + n / 1000, '"GET / HTTP/1.1" 200') for n in range(900)]
+    ctx, log, linked, gaps = after_tests(
+        [(1.0, "started long before"), *TRACE, (5.1, '"\x1b[35mGET /fail?x=1 HTTP/1.1\x1b[0m" 500 -'), *noise], FAILED)
+    assert "Traceback" in log and "KeyError" in log and "lines left out" in log and FAKE not in log
+    assert len(linked) == 1 and linked[0].kind == "container_log"
+    text = (ctx.run_dir / linked[0].artifact).read_text(encoding="utf-8")
+    assert "Traceback" in text and "/fail?x=1" in text and "\x1b" not in text and "started long before" not in text and FAKE not in text
+    assert FAKE not in (ctx.run_dir / "logs.out").read_text(encoding="utf-8") and gaps == []
+
+
+@pytest.mark.parametrize(("line", "exchange"), [
+    ('"GET /fail?x=2 HTTP/1.1" 500 -', FAILED), ('"POST /fail?x=1 HTTP/1.1" 500 -', FAILED),
+    ('"GET /fail?x=1 HTTP/1.1" 200 -', FAILED), ('"GET /api/fail?x=1 HTTP/1.1" 500 -', FAILED),
+    ('"GET /fail?x=1 HTTP/1.1" 500 -', FAILED.replace("500 Internal", "404 Internal")),
+])
+def test_no_link_is_invented(after_tests, line, exchange):
+    assert after_tests([*TRACE, (5.1, line)], exchange)[2] == []
+
+
+def test_an_exception_without_a_status_is_worded_as_such(after_tests):
+    linked = after_tests([(5.0, "ERROR in app: Exception on /fail?x=1 [GET]"), *TRACE], FAILED)[2]
+    assert len(linked) == 1 and "raised an exception" in linked[0].summary and "500" not in linked[0].summary
+
+
+def test_logs_that_cannot_be_masked_are_not_kept(make_ctx, monkeypatch):
+    """The scan was resumed in a terminal that lacks a setting the application was given."""
+    ctx, gaps = make_ctx(), []
+    ctx.save("app_runtime", AppRuntime(network="n", containers=[f"{ctx.gateway.network}-app"], base_url="http://x"))
+    ctx.save("app_settings", app_settings.AppSettings(variables=["SHRIKE_APP_PLACE"]))
+    monkeypatch.setattr(Sandbox, "docker", lambda *_: pytest.fail("the log must not even be read"))
+    monkeypatch.delenv("SHRIKE_APP_PLACE", raising=False)
+    assert env_cleanup._logs(ctx, gaps) == [] and "SHRIKE_APP_PLACE" in gaps[0]
+
+
+def test_what_a_killed_scan_left_behind_is_deleted(make_ctx, monkeypatch):
+    ctx = make_ctx()
+    ctx.store.save_text(ctx.scan_id, "provision/compose.run.yaml", FAKE)
+    ctx.store.save_text(ctx.scan_id, "images/image.tar", "layers")
+    monkeypatch.setattr(env_cleanup, "_containers", lambda _: StepResult(status=StepStatus.COMPLETED, summary=""))
+    assert env_cleanup.run(ctx).coverage_gaps == []
+    assert not [*ctx.run_dir.glob("provision/compose.run.yaml*"), *ctx.run_dir.glob("images*")]
+    assert FAKE.encode() not in on_disk(ctx)
+
+
+def test_a_container_that_stopped_during_the_tests_is_reported(after_tests):
+    assert "no longer running when the tests ended (exit code 3)" in after_tests(TRACE, FAILED, "exited 3 false")[3][0]
 
 
 # --- without Docker ------------------------------------------------------------------------------
@@ -408,7 +573,7 @@ def test_build_cache_and_other_scans_are_out_of_reach(make_ctx):
 @pytest.mark.docker
 def test_crashing_app_is_blocked_with_the_missing_variable(make_ctx):
     code = f"import os\nprint('password = \"{FAKE}\"', flush=True)\nos.environ['PAYMENT_GATEWAY_HOST']\n"
-    ctx = make_ctx({"app.py": code, "Dockerfile": DOCKERFILE}, config=APPROVED)
+    ctx = make_ctx({"app.py": code, "Dockerfile": DOCKERFILE}, config=UNATTENDED)
     ctx.save("app_runtime", AppRuntime(network="stale", base_url="http://stale"))
     web_manifest(ctx)
     try:
@@ -418,6 +583,33 @@ def test_crashing_app_is_blocked_with_the_missing_variable(make_ctx):
         assert ctx.app() is None
         log = (ctx.run_dir / result.artifacts[0]).read_text()
         assert "Traceback" in log and FAKE not in log
+        assert "SHRIKE_APP_<name>" in result.reason
+    finally:
+        discard(ctx)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("compose", [False, True])
+def test_a_missing_setting_is_asked_for_and_picked_up(make_ctx, monkeypatch, compose):
+    code = "import os\nvalue = os.environ['PAY_KEY']\nprint('got', value, len(value), flush=True)\n" + APP
+    files = {"app.py": code, "Dockerfile": DOCKERFILE}
+    if compose:
+        files["compose.yaml"] = "services: {web: {build: ., ports: ['8000:8000']}}\n"
+    ctx = make_ctx(files, config=INTERACTIVE)
+    web_manifest(ctx, **({"compose_files": ["compose.yaml"]} if compose else {}))
+    try:
+        with pytest.raises(ApprovalRequired) as asked:
+            env_provision.run(ctx)
+        assert "PAY_KEY" in asked.value.summary and env_provision._containers(Sandbox(ctx.gateway, "environment")) == []
+        monkeypatch.setenv("SHRIKE_APP_PAY_KEY", SECRET_VALUE)
+        ctx.store.answer_approval(ctx.scan_id, asked.value.decision.request_digest, True)
+        result = env_provision.run(ctx)
+        assert result.status is StepStatus.COMPLETED, result.reason
+        assert f"got [REDACTED] {len(SECRET_VALUE)}" in (ctx.run_dir / result.artifacts[0]).read_text(encoding="utf-8")
+        assert env_cleanup.run(ctx).status is StepStatus.COMPLETED
+        everything = on_disk(ctx)
+        for spelling in (SECRET_VALUE, json.dumps(SECRET_VALUE)[1:-1], SECRET_VALUE.replace("$", "$$")):
+            assert spelling.encode() not in everything
     finally:
         discard(ctx)
 

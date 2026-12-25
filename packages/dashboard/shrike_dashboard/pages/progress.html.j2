@@ -1,0 +1,13 @@
+{% extends "scan.html.j2" %}
+{% block content %}
+<p>{{ view.summary }}.{% if view.active %} This page updates by itself.{% endif %}</p>
+<ol class="phases">
+{% for phase in view.phases if phase.steps %}
+<li class="card">
+<div class="line"><h2>{{ loop.index }}. {{ phase.title }}</h2> <span class="soft">{{ phase.done }} of {{ phase.steps|length }} ended</span></div>
+<p class="soft">{{ phase.text }}</p>
+{{ parts.steps(phase.steps) }}
+</li>
+{% endfor %}
+</ol>
+{% endblock %}

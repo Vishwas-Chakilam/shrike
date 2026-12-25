@@ -1,0 +1,28 @@
+openapi: 3.0.3
+info: {title: Shared notes, version: "1.0"}
+components:
+  securitySchemes:
+    token: {type: http, scheme: bearer}
+  schemas:
+    Note:
+      type: object
+      required: [id, owner, text]
+      properties: {id: {type: string}, owner: {type: string}, text: {type: string}}
+security: [{token: []}]
+paths:
+  /api/status:
+    get: {security: [], responses: {"200": {description: Running}}}
+  /api/notes:
+    get:
+      responses: {"200": {description: Own notes}, "401": {description: Not signed in}}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [text], properties: {text: {type: string, minLength: 1}}}
+      responses: {"201": {description: Created}, "400": {description: Refused}, "401": {description: Not signed in}}
+  /api/notes/{note_id}:
+    get:
+      parameters: [{name: note_id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: The note}, "401": {description: Not signed in}, "404": {description: No such note}}

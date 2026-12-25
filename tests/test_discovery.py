@@ -158,6 +158,16 @@ def test_express_project(make_ctx):
     assert "api" in manifest.app_types
 
 
+def test_dotnet_and_ruby_suites_are_recognised(make_ctx):
+    manifest, _ = scan(make_ctx(files={
+        "Shop.Tests/Shop.Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+        "Shop.Tests/CartTests.cs": "class CartTests {}\n", "Shop/Cart.cs": "class Cart {}\n",
+        "test/cart_test.rb": "require 'minitest'\n", "test/test_helper.rb": "require 'minitest'\n",
+    }))
+    assert {(item.name, item.file, item.detail) for item in manifest.test_suites} == {
+        ("dotnet test", "Shop.Tests", "1 test file"), ("minitest", "test", "1 test file")}
+
+
 def test_cli_project(make_ctx):
     manifest, _ = scan(make_ctx(files={
         "pyproject.toml": '[project]\nname="tool"\ndependencies=["click"]\n[project.scripts]\ntool="tool.main:cli"\n',

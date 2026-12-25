@@ -1,0 +1,31 @@
+{% extends "scan.html.j2" %}
+{% macro option(value, words, chosen) %}<option value="{{ value }}"{% if value == chosen %} selected{% endif %}>{{ words }}</option>{% endmacro %}
+{% block content %}
+{% if view.active %}<p class="note">This scan is still running, so more findings may appear. Reload the page to see them.</p>{% endif %}
+{% if total %}
+<form class="filters" method="get" action="/scans/{{ view.scan_id }}/findings">
+<label>Severity <select name="severity">{{ option("", "All", query.severity) }}{% for level in severities %}{{ option(level, level|capitalize, query.severity) }}{% endfor %}</select></label>
+<label>Status <select name="status">{% for name, words in statuses.items() %}{{ option(name, words, query.status) }}{% endfor %}</select></label>
+<label>Type <select name="type">{{ option("", "All", query.type) }}{% for name in categories %}{{ option(name, name, query.type) }}{% endfor %}</select></label>
+<label>Text <input type="search" name="q" maxlength="200" value="{{ query.q }}" placeholder="Title, file, package"></label>
+<button type="submit">Apply</button> <a href="/scans/{{ view.scan_id }}/findings">Clear</a>
+</form>
+<p role="status">{{ plural(page.total, "finding") }} of {{ total }} shown{% if page.pages > 1 %}, {{ page.items|length }} on this page{% endif %}. Open one to see the evidence and how to fix it.</p>
+{% for item in page.items %}
+<details class="finding" id="{{ item.finding_id }}">
+<summary><span class="tags">{{ parts.severity(item.severity.value) }} {{ parts.judged(item.status.value) }}</span>
+<span class="name"><strong>{{ item.title }}</strong> <span class="soft">{{ item.finding_id }}, {{ item.category }}</span> {{ parts.place(item) }}</span></summary>
+<div class="body">
+{{ parts.finding(item, data, href) }}
+<p><a href="/scans/{{ view.scan_id }}/findings/{{ item.finding_id }}">Open on its own page</a></p>
+</div>
+</details>
+{% else %}
+<div class="empty"><h2>No finding matches this filter</h2><p><a href="/scans/{{ view.scan_id }}/findings?status=all">Show all {{ total }}</a></p></div>
+{% endfor %}
+{{ parts.pager(page) }}
+{% else %}
+<div class="empty"><h2>{{ "No findings so far" if view.active else "No findings" }}</h2>
+<p>{% if view.incomplete or view.quiet %}Some checks gave no result, so this does not mean that all is well. <a href="/scans/{{ view.scan_id }}/gaps">See what was not checked</a>{% else %}The checks that ran reported nothing. That does not prove that nothing is wrong.{% endif %}</p></div>
+{% endif %}
+{% endblock %}

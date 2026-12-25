@@ -1,0 +1,38 @@
+# The tests that start real scanners, containers and a Temporal server.
+name: Integration
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Orchestration, paths: tests --ignore=tests/test_e2e.py}
+          - {name: Whole scans, paths: tests/test_e2e.py}
+          - {name: Scanners, paths: packages/static packages/supply packages/mcp packages/assist}
+          - {name: Running application, paths: packages/web}
+          - {name: Test runners, paths: packages/tests packages/quality}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sh scripts/install_scanners.sh "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: uv sync --frozen --extra dev --extra all
+      - run: uv run --frozen shrike doctor
+        env:
+          SHRIKE_HOME: ${{ runner.temp }}/shrike-home
+      - run: uv run --frozen pytest -q -m "docker or tools or temporal" ${{ matrix.paths }}

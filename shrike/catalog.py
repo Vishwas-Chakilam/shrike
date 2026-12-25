@@ -8,14 +8,7 @@ from shrike.gateway import AGENT_ACTIONS
 from shrike.packages import FEATURES, Feature
 from shrike.spec import FEATURE_PHASES, FULL, PHASES, TYPES, Phase, StepSpec
 
-__all__ = ["BY_NAME", "PHASES", "STEPS", "Phase", "StepSpec", "exclusion"]
-
-
-
-
-
-
-
+__all__ = ["BY_NAME", "PHASES", "STEPS", "Phase", "StepSpec", "exclusion", "limits", "phases_left_out"]
 
 CORE: tuple[StepSpec, ...] = (
     StepSpec("discover", "discovery", "discover", "shrike.steps.discover", "Repository discovery", optional=False),
@@ -82,3 +75,23 @@ def exclusion(step: StepSpec, scan: ScanConfig) -> str | None:
     if scan.mode not in step.modes:
         return f"Not part of {scan.mode} mode"
     return None
+
+
+def phases_left_out(scan: ScanConfig) -> list[str]:
+    """Phases that would have had work to do if the scan had not been told to stop early."""
+    whole = scan.model_copy(update={"stop_after": None})
+    phases = list(dict.fromkeys(spec.phase for spec in STEPS
+                                if exclusion(spec, scan) and not exclusion(spec, whole)))
+    return [] if phases == ["plan"] else [str(phase) for phase in phases]  # a plan alone checks nothing
+
+
+def limits(scan: ScanConfig) -> list[str]:
+    """How the user narrowed this scan. Empty means it covers all that its mode offers."""
+    lines = []
+    if scan.types:
+        lines.append(f"Only these scan types: {', '.join(scan.types)}")
+    if scan.only:
+        lines.append(f"Only these checks: {', '.join(scan.only)}")
+    if phases := phases_left_out(scan):
+        lines.append(f"Stops after the {scan.stop_after} phase. Phases not run: {', '.join(phases)}")
+    return lines

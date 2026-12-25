@@ -1,0 +1,19 @@
+name: A false alarm or a missed problem
+description: Shrike reported something that is fine, or missed something that is not
+labels: [accuracy]
+body:
+  - type: dropdown
+    id: kind
+    attributes: {label: "What went wrong?", options: [False alarm, Missed problem, Wrong severity]}
+    validations: {required: true}
+  - type: input
+    id: rule
+    attributes: {label: "Step and rule, as shown in the report", placeholder: "sast.semgrep, python.sql-injection"}
+  - type: textarea
+    id: code
+    attributes: {label: "The smallest code that shows it", description: "Please do not paste private code or real secrets."}
+    validations: {required: true}
+  - type: textarea
+    id: why
+    attributes: {label: "Why is Shrike wrong here?"}
+    validations: {required: true}

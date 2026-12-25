@@ -1,7 +1,7 @@
 """Entry point of the `shrike` command.
 
 Exit codes: 0 clean; 1 execution failed or coverage is incomplete; 2 findings at or above --fail-on, or a usage
-error; 130 cancelled or interrupted.
+error; 3 what ran is clean, but --stop-after or --type left something out; 130 cancelled or interrupted.
 """
 
 from __future__ import annotations

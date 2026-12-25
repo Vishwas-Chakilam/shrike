@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 540" width="800" height="540" role="img" aria-labelledby="t d" font-family="system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<title id="t">How Shrike works</title>
+<desc id="d">Agents reason about what to check. The gateway allows, asks or denies each request. Tools run, with your application in isolated containers. Evidence decides which findings are verified. Reports are written.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#525b6b"/></marker></defs>
+<rect width="800" height="540" rx="14" fill="#ffffff"/>
+<rect x="12" y="12" width="776" height="516" rx="14" fill="none" stroke="#b4bbc7" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="32" y="40" font-size="17" fill="#1b1f27" font-weight="700" text-anchor="start">shrike scan</text>
+<text x="768" y="40" font-size="14" fill="#525b6b" font-weight="400" text-anchor="end">Temporal runs the steps, so a scan can pause and resume</text>
+<rect x="32" y="58" width="736" height="84" rx="10" fill="#f5f6f8" stroke="#b4bbc7" stroke-width="1.5"/>
+<text x="400" y="84" font-size="18" fill="#1b1f27" font-weight="700" text-anchor="middle">1  Agents reason</text>
+<text x="400" y="107" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">Feature packages: static, web, tests, requirements, supply chain, quality and more</text>
+<text x="400" y="128" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">They decide what to check, and ask for each program, container or model call</text>
+<path d="M400 142V172" fill="none" stroke="#525b6b" stroke-width="2" marker-end="url(#a)"/>
+<text x="412" y="163" font-size="14" fill="#525b6b" font-weight="400" text-anchor="start">request</text>
+<rect x="32" y="176" width="736" height="104" rx="10" fill="#fdf1eb" stroke="#c2552d" stroke-width="2.5"/>
+<text x="400" y="203" font-size="18" fill="#1b1f27" font-weight="700" text-anchor="middle">2  The gateway decides</text>
+<rect x="52" y="216" width="220" height="50" rx="10" fill="#e7f5ec" stroke="#1b6535" stroke-width="1.5"/>
+<text x="162" y="237" font-size="16" fill="#1b6535" font-weight="700" text-anchor="middle">Allow</text>
+<text x="162" y="256" font-size="13.5" fill="#1b6535" font-weight="400" text-anchor="middle">known, safe requests</text>
+<rect x="290" y="216" width="220" height="50" rx="10" fill="#fff4dc" stroke="#7a4b00" stroke-width="1.5"/>
+<text x="400" y="237" font-size="16" fill="#7a4b00" font-weight="700" text-anchor="middle">Ask</text>
+<text x="400" y="256" font-size="13.5" fill="#7a4b00" font-weight="400" text-anchor="middle">you approve this request</text>
+<rect x="528" y="216" width="220" height="50" rx="10" fill="#fdecec" stroke="#a3131c" stroke-width="1.5"/>
+<text x="638" y="237" font-size="16" fill="#a3131c" font-weight="700" text-anchor="middle">Deny</text>
+<text x="638" y="256" font-size="13.5" fill="#a3131c" font-weight="400" text-anchor="middle">anything not on the list</text>
+<path d="M400 280V310" fill="none" stroke="#525b6b" stroke-width="2" marker-end="url(#a)"/>
+<text x="412" y="301" font-size="14" fill="#525b6b" font-weight="400" text-anchor="start">allowed or approved</text>
+<rect x="32" y="314" width="480" height="84" rx="10" fill="#f5f6f8" stroke="#b4bbc7" stroke-width="1.5"/>
+<text x="272" y="340" font-size="18" fill="#1b1f27" font-weight="700" text-anchor="middle">3  Tools run</text>
+<text x="272" y="363" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">Your app and its tests: isolated containers</text>
+<text x="272" y="384" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">Scanners: fixed commands that only read</text>
+<rect x="548" y="314" width="220" height="84" rx="10" fill="#f5f6f8" stroke="#b4bbc7" stroke-width="1.5"/>
+<text x="658" y="340" font-size="18" fill="#1b1f27" font-weight="700" text-anchor="middle">Store</text>
+<text x="658" y="363" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">results, evidence,</text>
+<text x="658" y="384" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">audit log</text>
+<path d="M512 356H542" fill="none" stroke="#525b6b" stroke-width="2" marker-end="url(#a)"/>
+<rect x="32" y="430" width="480" height="84" rx="10" fill="#f5f6f8" stroke="#b4bbc7" stroke-width="1.5"/>
+<text x="272" y="456" font-size="18" fill="#1b1f27" font-weight="700" text-anchor="middle">4  Evidence decides</text>
+<text x="272" y="479" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">Verified or unverified, and what was not checked</text>
+<text x="272" y="500" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">A model's opinion never verifies a finding</text>
+<path d="M658 398V414H272V424" fill="none" stroke="#525b6b" stroke-width="2" marker-end="url(#a)"/>
+<rect x="548" y="430" width="220" height="84" rx="10" fill="#f5f6f8" stroke="#b4bbc7" stroke-width="1.5"/>
+<text x="658" y="456" font-size="18" fill="#1b1f27" font-weight="700" text-anchor="middle">5  Reports</text>
+<text x="658" y="479" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">PDF, HTML, JSON,</text>
+<text x="658" y="500" font-size="14" fill="#525b6b" font-weight="400" text-anchor="middle">SARIF, CSV</text>
+<path d="M512 472H542" fill="none" stroke="#525b6b" stroke-width="2" marker-end="url(#a)"/>
+</svg>

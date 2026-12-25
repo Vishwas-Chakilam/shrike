@@ -216,6 +216,15 @@ class _Builder:
         self.story.append(table)
         self.more(len(rows), MAX_ROWS, "row")
 
+    def fitted(self, head: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+        """A table whose column widths follow its content."""
+        widths = []
+        for name, *cells in zip(head, *rows[:MAX_ROWS], strict=True):
+            word = max(len(part) for text in (name, *cells) for part in (text.split() or [""]))
+            average = sum(min(len(text), CELL) for text in cells) / max(len(cells), 1)
+            widths.append(max(min(word, 18), min(average, 70)) + 5)  # 5: room for the padding
+        self.table(head, rows, widths)
+
     def coverage(self, steps: Iterable[Coverage]) -> None:
         self.table(("Step", "Status", "Result or reason"),
                    [(step.title, step.status.replace("_", " ").upper() if not step.ran else step.status,
@@ -286,7 +295,10 @@ class _Builder:
                 self.bullets([short(reason, CELL) for reason in reasons[:12]])
             if len(reasons) > 12:
                 self.write(f"{len(reasons) - 12} more are listed in section 15.", self.soft)
-        if data.complete and not data.not_checked:
+        if data.limited:
+            self.write("This scan was limited on purpose, so it does not describe the whole project:", self.caution)
+            self.bullets([short(line, CELL) for line in data.limited])
+        elif data.complete and not data.not_checked:
             self.write("Every step in scope ran." + (" Steps outside the scope are listed in section 15."
                                                      if data.not_run() else ""))
 
@@ -457,6 +469,8 @@ class _Builder:
         self.field("LLM calls", stats.llm_calls)
         self.field("LLM tokens", stats.llm_tokens)
         self.field("LLM cost", stats.llm_cost)
+        if stats.skills:
+            self.field("Skills given to the model", ", ".join(stats.skills))
         if stats.agents:
             self.heading("Agents", 1)
             self.write("Last attempt of each step. Steps can overlap.", self.soft)
@@ -489,8 +503,22 @@ class _Builder:
         else:
             self.write("The gateway refused no request.")
 
+    def additional(self) -> None:
+        for section in self.data.sections:
+            self.story.append(CondPageBreak(45 * mm))  # room for the start of the table
+            self.heading(section.title, 1)
+            if section.introduction:
+                self.write(section.introduction)
+            if section.rows:
+                self.fitted(section.columns, section.rows)
+            else:
+                self.write("This table is empty.")
+            if section.note:
+                self.write(section.note, self.soft)
+
     def build(self) -> bytes:
         self.cover()
+        extra = [("Additional results", self.additional)] if self.data.sections else []
         for number, (title, section) in enumerate((
             ("Executive summary", self.summary), ("Assessment scope", self.scope),
             ("Application architecture", self.architecture),
@@ -504,7 +532,7 @@ class _Builder:
             ("Remediation recommendations", self.remediation),
             ("Assessment limitations", lambda: self.bullets(self.data.limitations)),
             ("Blocked and skipped tests", self.not_run),
-            ("Execution statistics and LLM expenditure", self.statistics)), 1):
+            ("Execution statistics and LLM expenditure", self.statistics), *extra), 1):
             self.heading(f"{number}. {title}")
             section()
         self.story.append(Spacer(1, 1))

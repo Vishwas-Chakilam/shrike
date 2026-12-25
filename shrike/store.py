@@ -165,6 +165,11 @@ class Store:
         items = [Finding.model_validate_json(row["body"]) for row in rows]
         return sorted(items, key=lambda item: (-item.severity.rank, item.finding_id))
 
+    def finding_steps(self, scan_id: str) -> dict[str, str]:
+        """Fingerprint of each finding -> the step that reported it."""
+        rows = self._rows("SELECT fingerprint, step FROM findings WHERE scan_id=?", scan_id)
+        return {row["fingerprint"]: row["step"] for row in rows}
+
     def update_finding(self, scan_id: str, finding: Finding) -> None:
         self.update_findings(scan_id, [finding])
 

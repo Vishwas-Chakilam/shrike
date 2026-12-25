@@ -13,6 +13,7 @@ class Arg(Enum):
     TEXT = "text"          # free value (never a path into the host)
     READ = "read"          # path that must be inside the target, the run dir or Shrike's package
     WRITE = "write"        # path that must be inside the run dir
+    IMAGE = "image"        # a saved container image, directly in <run dir>/images
     POLICY = "policy"      # a file Shrike wrote in <run dir>/scanners or ships; NEVER the project's. "" disables loading
 
 
@@ -62,6 +63,18 @@ TOOLS: dict[str, ToolSpec] = {
          "--offline": N, "--allow-no-lockfiles": N, "--all-packages": N, "--no-resolve": N, "--x-exclude": T,
          "--lockfile": R},
         required=("--config", "--no-ignore")),
+}
+
+# Subcommands that need other rules than the rest of their program. These replace the entry in TOOLS.
+SUBCOMMANDS: dict[tuple[str, str], ToolSpec] = {
+    # Reads one saved file. With an image name instead, Trivy would talk to Docker or a registry on its own, so names
+    # are refused (`positional`). The cache is spelled out here because its other values are network addresses.
+    ("trivy", "image"): ToolSpec(
+        "trivy", (("image", "--cache-backend", "memory"),),
+        {"--input": Arg.IMAGE, "--scanners": T, "--config": P, "--ignorefile": P, "--format": T, "--output": W,
+         "--timeout": T, "--offline-scan": N, "--skip-db-update": N, "--skip-java-db-update": N,
+         "--skip-version-check": N, "--disable-telemetry": N},
+        required=("--input", "--config", "--ignorefile"), positional=Arg.NONE),
 }
 
 # Images Shrike itself uses. Pulling these needs no approval; anything else does.

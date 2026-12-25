@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import sys
@@ -179,3 +180,71 @@ def test_kill_tree_stops_grandchildren(tmp_path):
 def test_redaction():
     text = redact('password = "hunter2hunter2" postgres://u:s3cretpw@db Authorization: Bearer abcdefghijklmnop')
     assert "hunter2" not in text and "s3cretpw" not in text and "abcdefghijklmnop" not in text
+
+
+# --- saved images --------------------------------------------------------------------------------
+
+TRIVY_IMAGE = ["image", "--cache-backend", "memory", "--config", "", "--ignorefile", ""]
+
+
+def saved(ctx, name="image.tar"):
+    return str(ctx.gateway.run_dir / "images" / name)
+
+
+def test_an_image_may_be_saved_and_scanned_only_inside_the_run_folder(make_ctx):
+    ctx = make_ctx()
+    ctx.store.save_text(ctx.scan_id, "provision/used.json", json.dumps([{"service": "db", "image": "postgres:17"}]))
+    for image in ("{n}-app", "postgres:17"):
+        allowed = ["image", "save", "--output", saved(ctx), image]
+        assert ctx.gateway.classify(request(ctx, allowed, agent="security")) is Action.MANAGE_SANDBOX
+    assert ctx.gateway.classify(request(ctx, [*TRIVY_IMAGE, "--input", saved(ctx)], "trivy", "security")) \
+        is Action.RUN_STATIC_SCANNER
+
+
+@pytest.mark.parametrize("args", [
+    ["--output", "{i}", "private/api:local"], ["--output", "{i}", "shrike-000000000000-app"], ["--output", "{i}"],
+    ["--output", "{i}", "{n}-app", "private/api:local"], ["--output", "{t}/image.tar", "{n}-app"],
+    ["--output", "{r}/image.tar", "{n}-app"], ["--output", "{r}/images/../stage/x", "{n}-app"],
+    ["--output", "", "{n}-app"], ["--output", "image.tar", "{n}-app"], ["{n}-app"], ["--output={i}", "{n}-app"],
+    ["--output", "{i}", "--platform=x"],
+])
+def test_other_ways_to_save_an_image_are_denied(make_ctx, args):
+    ctx = make_ctx()
+    places = {"{i}": saved(ctx), "{r}": str(ctx.gateway.run_dir)}
+    for key, value in places.items():
+        args = [arg.replace(key, value) for arg in args]
+    with pytest.raises(Denied):
+        ctx.gateway.classify(request(ctx, ["image", "save", *args], agent="security"))
+
+
+@pytest.mark.parametrize("args", [
+    [*TRIVY_IMAGE, "python:3.12"], [*TRIVY_IMAGE], [*TRIVY_IMAGE, "--input", ""], [*TRIVY_IMAGE, "--input", "{t}/a.tar"],
+    [*TRIVY_IMAGE, "--input", "{r}/a.tar"], [*TRIVY_IMAGE, "--input", "{i}", "python:3.12"],
+    [*TRIVY_IMAGE, "--input", "{i}", "--cache-backend", "redis://example.com"],
+    ["image", "--cache-backend", "redis://example.com", "--config", "", "--ignorefile", "", "--input", "{i}"],
+    ["image", "--config", "", "--ignorefile", "", "--input", "{i}"],
+    [*TRIVY_IMAGE, "--input", "{i}", "--image-src", "remote"], [*TRIVY_IMAGE, "--input", "{i}", "--server", "http://x"],
+    ["image", "--cache-backend", "memory", "--config", "{t}/trivy.yaml", "--ignorefile", "", "--input", "{i}"],
+    ["fs", "--config", "", "--ignorefile", "", "--input", "{i}"], ["rootfs", "/"], ["repo", "https://example.com"],
+])
+def test_other_ways_to_scan_an_image_are_denied(make_ctx, args):
+    ctx = make_ctx()
+    args = [arg.replace("{i}", saved(ctx)).replace("{r}", str(ctx.gateway.run_dir)) for arg in args]
+    with pytest.raises(Denied):
+        ctx.gateway.classify(request(ctx, args, "trivy", "security"))
+
+
+@pytest.mark.parametrize(("cpus", "allowed"), [("cpus: 1.5, ", True), ("", False), ("cpus: 0, ", False)])
+def test_compose_services_need_a_processor_limit(make_ctx, cpus, allowed):
+    ctx = make_ctx()
+    path = ctx.gateway.run_dir / "compose.yaml"
+    path.write_text(
+        f"services:\n  a: {{image: x, {cpus}mem_limit: 1g, pids_limit: 64, cap_drop: [ALL], "
+        "security_opt: [no-new-privileges], logging: {driver: local}}\n"
+        f"networks:\n  default: {{name: {ctx.gateway.network}, external: true}}\n", encoding="utf-8")
+    up = request(ctx, ["compose", "-f", str(path), "-p", "{n}-app", "up", "--detach", "--pull", "never", "--no-build"])
+    if allowed:
+        assert ctx.gateway.classify(up) is Action.RUN_ISOLATED
+    else:
+        with pytest.raises(Denied, match="cpus"):
+            ctx.gateway.classify(up)

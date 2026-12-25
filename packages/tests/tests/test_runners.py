@@ -4,7 +4,15 @@ import time
 from pathlib import Path
 
 import pytest
-from shrike_tests import cli_behaviour, desktop_smoke, func_existing, perf_load, runners, toolchains
+from shrike_tests import (
+    cli_behaviour,
+    desktop_smoke,
+    func_existing,
+    perf_load,
+    playwright_suites,
+    runners,
+    toolchains,
+)
 from shrike_tests.runners import ReportError, Suite
 
 from shrike.config import Config, SandboxConfig, ScanConfig, SecurityConfig
@@ -134,11 +142,12 @@ def test_suites_are_detected_per_project(make_ctx):
         "ui/package.json": '{"scripts": {"test": "playwright test"}}',
         "node_modules/x/package.json": '{"scripts": {"test": "mocha"}}'})
     files, _ = runners.walk(ctx.target)
-    python, _ = runners.python_suites(ctx.target, files)
-    node, gaps = runners.node_suites(ctx.target, files)
+    python = runners.python_suites(ctx.target, files)
+    node, _ = runners.node_suites(ctx.target, files)
     assert [(s.runner, s.root, s.ignore) for s in python] == [("pytest", ".", ["svc"]), ("unittest", "svc", [])]
     assert [(s.runner, s.root) for s in node] == [("jest", "web")]
-    assert any("playwright" in gap for gap in gaps)
+    [browser], _ = playwright_suites.find(ctx.target, files)
+    assert (browser.runner, browser.root) == ("playwright", "ui")
 
 
 @pytest.mark.parametrize(("files", "status"), [
@@ -226,6 +235,7 @@ def test_pytest_suite_with_failures(project):
     result, asked = approve(ctx, func_existing)
     assert [pause.decision.action.value for pause in asked] == ["install_dependencies"]
     assert "iniconfig" in asked[0].summary and "pytest" in asked[0].summary
+    assert result.metrics["code_coverage"] == {"pytest in .": "not measured"}  # there is no code besides the tests
     status = {case.title.rsplit(" ", 1)[-1]: case.status for case in result.cases}
     assert status == {"test_adds": CaseStatus.PASSED, "test_wrong": CaseStatus.FAILED, "test_m": CaseStatus.PASSED,
                       "test_sandbox_has_no_network": CaseStatus.PASSED, "test_needs_a_service": CaseStatus.BLOCKED,

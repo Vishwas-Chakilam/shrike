@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
@@ -30,13 +31,18 @@ from shrike.contracts import (
 from shrike.gateway import Cancelled, Denied, ToolUnavailable
 from shrike.orchestration import activities, server, service
 from shrike.orchestration.runner import (
+    LIMITED,
     Interrupted,
     StepRun,
     close_unfinished,
     coverage_problems,
     exit_code,
+    limits,
+    phases_left_out,
     planned_order,
+    unchecked_types,
 )
+from shrike.orchestration.workflows import BEFORE_CLEANUP
 from shrike.sandbox import Sandbox
 from shrike.steps import env_cleanup
 from shrike.store import Store
@@ -107,6 +113,16 @@ def freeze_terminal():
         draw(self)
     Progress.tick = tick
 
+def break_store():
+    """Shrike's own storage fails for one step, which no step can cause or catch."""
+    from shrike.store import Store
+    real = Store.step_started
+    def step_started(self, scan_id, name, *rest):
+        if name == "s.crash":
+            raise RuntimeError("private-detail")
+        return real(self, scan_id, name, *rest)
+    Store.step_started = step_started
+
 def report(ctx):
     ctx.store.save_text(ctx.scan_id, "reports/report.json", ctx.store.scan(ctx.scan_id)["status"])
     return StepResult(status=StepStatus.COMPLETED, summary="written", artifacts=["reports/report.json"])
@@ -121,14 +137,19 @@ def step(name, phase, behaviour):
     return Fake(name, "security", phase, behaviour, name, section="security" if phase == "static" else "core",
                 optional=False)
 
-ok = lambda ctx: OK
+ok = solo = lambda ctx: OK
 names = sys.argv[2].split(",")
 catalog.STEPS = (step("discover", "discover", "ok"), *(step(f"s.{n}", "static", n) for n in names),
                  *(step(f"d.{n}", "dynamic", "brief") for n in "abcd" if "prioritize" in names),
                  step("cleanup", "cleanup", "ok"), step("verify", "verify", "ok"), step("report", "report", "report"))
+if "solo" in names:
+    import dataclasses
+    catalog.STEPS = tuple(dataclasses.replace(s, alone=s.name == "d.c") for s in catalog.STEPS)
 catalog.BY_NAME = {s.name: s for s in catalog.STEPS}
 if "long" in names:
     freeze_terminal()
+if "crash" in names:
+    break_store()
 from shrike.cli import main
 raise SystemExit(main(sys.argv[3:]))
 '''
@@ -297,6 +318,29 @@ async def test_timeouts_end_a_step_even_if_it_ignores_cancellation(fake_step, mo
     assert len(beats) >= 2, "heartbeats go on while the step blocks its own thread"
 
 
+async def test_a_crash_in_shrike_itself_leaves_a_local_traceback(fake_step, monkeypatch):
+    ctx, _ = fake_step(lambda ctx: None)
+    secret = "ghp_" + "a1B2" * 10
+    acts = activities.Activities(ctx.store)
+
+    def broken(*_):
+        raise RuntimeError(f"database said {secret}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ctx.store, "step_started", broken)
+        with pytest.raises(ApplicationError) as raised:
+            await ActivityEnvironment().run(acts.run_step, ctx.scan_id, "sast.builtin")
+        patch.setattr(ctx.store, "save_text", broken)  # a full disk must not replace the error being reported
+        with pytest.raises(ApplicationError, match="RuntimeError"):
+            await ActivityEnvironment().run(acts.run_step, ctx.scan_id, "sast.builtin")
+    assert raised.value.message == "Could not run the step: RuntimeError" and raised.value.__cause__ is None
+    assert (await ActivityEnvironment().run(acts.record_failure, ctx.scan_id, "sast.builtin")).status == "error"
+    file = f"runs/{ctx.scan_id}/logs/sast.builtin.crash.txt"
+    assert file in saved(ctx)["result"].reason
+    trace = (ctx.store.root / file).read_text(encoding="utf-8")
+    assert "in broken" in trace and "RuntimeError: database said" in trace and secret not in trace
+
+
 def test_coverage_and_exit_codes(make_ctx):
     ctx = make_ctx(config=Config(scan=ScanConfig(mode="quick")))
     store, scan_id = ctx.store, ctx.scan_id
@@ -320,6 +364,74 @@ def test_coverage_and_exit_codes(make_ctx):
     assert finish(StepStatus.UNSUPPORTED, status=StepStatus.UNSUPPORTED) == 1, "nothing was assessed"
     store.set_scan_status(scan_id, "cancelled")
     assert exit_code(store, scan_id, Severity.HIGH) == 130
+
+
+def run_all(ctx, **statuses):
+    """Record a result for every step in scope: passed, or what `statuses` says with _ for the dot."""
+    for spec in catalog.STEPS:
+        excluded = catalog.exclusion(spec, ctx.config.scan)
+        status = StepStatus.SKIPPED if excluded else statuses.get(spec.name.replace(".", "_"), StepStatus.PASSED)
+        ctx.store.step_finished(ctx.scan_id, spec.name, spec.agent,
+                                StepResult(status=status, summary="s", reason=excluded or "r"))
+    ctx.store.set_scan_status(ctx.scan_id, "completed")
+    return exit_code(ctx.store, ctx.scan_id, Severity.HIGH)
+
+
+@pytest.mark.parametrize(("scan", "code"), [
+    ({}, 0), ({"types": ["sast", "sca"]}, 0), ({"only": ["sast"]}, 0),
+    ({"stop_after": "static"}, LIMITED), ({"stop_after": "plan"}, LIMITED), ({"stop_after": "provision"}, LIMITED),
+    ({"stop_after": "dynamic"}, 0),  # nothing is left out
+    ({"mode": "quick", "stop_after": "static"}, 0),  # nor here, except planning steps that quick mode does not have
+    ({"types": ["sast"], "stop_after": "static"}, 0),
+    ({"stop_after": "discover"}, 1), ({"types": ["requirements"]}, 1),  # nothing was checked at all
+])
+def test_a_scan_that_stops_early_is_never_a_full_pass(make_ctx, scan, code):
+    ctx = make_ctx(config=Config(scan=ScanConfig(**scan)))
+    assert run_all(ctx) == code
+    assert bool(limits(ctx.config.scan)) == (code == LIMITED or "types" in scan or "only" in scan or code == 1)
+
+
+def test_findings_and_gaps_come_before_the_limit(make_ctx):
+    ctx = make_ctx(config=Config(scan=ScanConfig(stop_after="static")))
+    finding = Finding(fingerprint="a", category="SAST", title="t", severity=Severity.HIGH, scanner="x")
+    run_all(ctx)
+    ctx.store.step_finished(ctx.scan_id, "sast.builtin", "security", StepResult(
+        status=StepStatus.FAILED, summary="s", findings=[finding]))
+    assert exit_code(ctx.store, ctx.scan_id, Severity.HIGH) == 2
+    assert run_all(ctx, sca_osv=StepStatus.BLOCKED) == 1
+
+
+def test_a_type_that_could_not_be_checked_is_not_a_pass(make_ctx):
+    ctx = make_ctx(config=Config(scan=ScanConfig(types=["sast", "desktop"])))
+    assert run_all(ctx, desktop_smoke=StepStatus.SKIPPED) == LIMITED
+    assert unchecked_types(ctx.store, ctx.scan_id) == ["desktop"]
+    ctx = make_ctx(config=Config(scan=ScanConfig(types=["desktop"])))
+    assert run_all(ctx, desktop_smoke=StepStatus.UNSUPPORTED) == 1
+
+
+def test_comparing_results_is_not_the_same_as_checking_the_project(make_ctx):
+    ctx = make_ctx()
+    others = {spec.name.replace(".", "_"): StepStatus.UNSUPPORTED for spec in catalog.STEPS
+              if spec.section != "core" and spec.phase != "verify"}
+    assert run_all(ctx, **others) == 1
+    assert coverage_problems(ctx.store, ctx.scan_id)[0][0] == "scan"
+
+
+def test_the_last_phase_can_be_any_that_comes_before_cleanup():
+    for phase in BEFORE_CLEANUP:
+        left = phases_left_out(ScanConfig(stop_after=phase))
+        assert left == list(BEFORE_CLEANUP[BEFORE_CLEANUP.index(phase) + 1:])
+    with pytest.raises(ValueError):
+        ScanConfig(stop_after="cleanup")
+
+
+def test_stopping_after_provision_still_starts_the_application(fake_step):
+    done = StepResult(status=StepStatus.COMPLETED, summary="started")
+    plan = ScanPlan(steps=[PlannedStep(name="env.provision", enabled=False, reason="No enabled step needs it")])
+    for last, expected in (("provision", "completed"), (None, "skipped")):
+        ctx, run = fake_step(lambda ctx: done, Config(scan=ScanConfig(stop_after=last)), "env.provision")
+        ctx.save("plan", plan)
+        assert run().status == expected
 
 
 @pytest.mark.parametrize(("endpoint", "reason"), [("", None), ("http://127.0.0.1:1", "ConnectError"),
@@ -609,6 +721,36 @@ def test_dynamic_steps_start_in_the_planned_order(lab):
 
 
 @pytest.mark.temporal
+def test_a_step_that_disturbs_the_application_runs_by_itself_at_the_end(lab):
+    assert lab.scan("prioritize,solo").wait(90) == 0, lab.output()  # the plan wants d.c first
+    steps = {name: row for name, row in lab.steps().items() if name.startswith("d.")}
+    alone = steps.pop("d.c")
+    assert len(steps) == 3 and alone["started"] >= max(row["finished"] for row in steps.values())
+
+
+@pytest.mark.temporal
+def test_stopping_early_still_cleans_up_verifies_and_reports(lab):
+    assert lab.scan("ok,prioritize", "--stop-after", "static").wait(90) == LIMITED, lab.output()
+    assert lab.calls()[0] == "discover" and lab.calls()[-3:] == ["cleanup", "verify", "report"]
+    assert not [name for name in lab.calls() if name.startswith("d.")]
+    assert lab.steps()["d.a"]["status"] == "skipped"
+    shown = lab.output()
+    assert "Phases not run: dynamic" in shown and "not a full pass" in shown and "skipped" not in shown
+    assert "Limited scan" in lab.cli("status").stdout and "  limited  " in lab.cli("history").stdout
+
+
+@pytest.mark.temporal
+def test_a_crash_in_shrike_is_explained_locally_and_kept_out_of_temporal(lab):
+    assert lab.scan("ok,crash").wait(120) == 1, lab.output()
+    file = f"runs/{lab.scan_id()}/logs/s.crash.crash.txt"
+    assert "private-detail" in (lab.home / file).read_text(encoding="utf-8")
+    assert lab.steps()["s.crash"]["status"] == "error" and lab.steps()["s.ok"]["status"] == "passed"
+    assert f"Not covered: s.crash. Shrike could not run this step after several attempts. The error is in {file}" in lab.output()
+    history = b"".join(path.read_bytes() for path in lab.home.glob("temporal.db*"))
+    assert b"Could not run the step: RuntimeError" in history and b"private-detail" not in history
+
+
+@pytest.mark.temporal
 def test_headless_approval_is_blocked(lab):
     assert lab.scan("ok,ask", "--non-interactive").wait(90) == 1, lab.output()
     assert lab.steps()["s.ask"]["status"] == "blocked" and lab.calls().count("s.ask") == 1
@@ -705,3 +847,23 @@ def test_answer_given_while_nothing_runs_is_used_on_resume(lab):
     assert answered.returncode == 0
     assert lab.start("ask", "resume").wait(90) == 1, lab.output(1)
     assert lab.steps()["s.ask"]["result"].reason == "Denied by the user"
+
+
+def test_account_passwords_are_masked_from_the_first_step(tmp_path, monkeypatch):
+    from shrike import redaction
+    from shrike.config import TestAccount
+    from shrike.orchestration.runner import build_context
+
+    monkeypatch.setattr(redaction, "_registered", frozenset())
+    monkeypatch.setenv("SHRIKE_APP_MAILER", "Opaque-Mailer-Value")
+    monkeypatch.setenv("SHRIKE_APP_MODE", "production")
+    monkeypatch.setenv("DEMO_LOGIN", "correct horse battery")  # the name does not say that this is a secret
+    store = Store(tmp_path / "home")
+    target = tmp_path / "app"
+    target.mkdir()
+    config = Config(test_account=TestAccount(username="ada", password="${DEMO_LOGIN}"))
+    scan_id = store.create_scan(target, "standard", config.model_dump_json(), {})
+    assert "horse" in redaction.redact("typed correct horse battery")
+    build_context(store, scan_id)
+    assert "horse" not in redaction.redact("typed correct horse battery")
+    assert redaction.redact("Opaque-Mailer-Value in production").endswith("] in production")

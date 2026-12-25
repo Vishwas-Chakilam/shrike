@@ -28,6 +28,7 @@ from shrike.contracts import (
     StepResult,
     StepStatus,
 )
+from shrike.paths import real
 from shrike.redaction import MASK, mask_private_keys, redact
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -73,7 +74,7 @@ class Source:
     """Reads files of the target as data, without following links out of it."""
 
     def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
+        self.root = real(root)
         self._cache: dict[str, str | None] = {}
         self._counts: dict[str, int | None] = {}
         self._masked: dict[str, list[str]] = {}
@@ -303,11 +304,11 @@ def _observed(ctx: StepContext, finding: Finding) -> Evidence | None:
         kinds.add("scanner_output")  # the tool watched a live response, and rates its own certainty as high
     elif finding.category.upper() not in RUNTIME_CATEGORIES and finding.kind is FindingKind.SECURITY:
         return None
-    base = ctx.run_dir.resolve()
+    base = real(ctx.run_dir)
     for item in finding.evidence:
         if item.kind not in kinds or not item.artifact:
             continue
-        path = (base / item.artifact).resolve()
+        path = real(base / item.artifact)
         if path.is_relative_to(base) and path.is_file() and (
                 item.sha256 is None or hashlib.sha256(path.read_bytes()).hexdigest() == item.sha256):
             return item
@@ -318,7 +319,10 @@ def judge(ctx: StepContext, finding: Finding, reports: Reports, source: Source) 
     if finding.status is FindingStatus.FALSE_POSITIVE:
         return finding.status, finding.status_reason or "Marked as a false positive by the reporting step"
     if observed := _observed(ctx, finding):
-        return FindingStatus.VERIFIED, f"Observed at run time; see evidence {observed.artifact}"
+        seen = finding.status_reason.rstrip(". ") if finding.status is FindingStatus.VERIFIED else ""
+        return FindingStatus.VERIFIED, f"{seen or 'Observed at run time'}; see evidence {observed.artifact}"
+    if not finding.file and finding.status is FindingStatus.UNVERIFIED and finding.status_reason:
+        return finding.status, finding.status_reason  # the step that saw the application knows best what is uncertain
     problem = _location(finding, source)
     if finding.package and finding.package_version and (finding.advisory or finding.category.upper() == "SCA"):
         if problem:

@@ -29,7 +29,7 @@ from shrike.paths import is_remote, real, tree_digest
 from shrike.process import HostProcess
 from shrike.redaction import redact
 from shrike.store import Store
-from shrike.toolspecs import TOOL_IMAGES, TOOLS, Arg
+from shrike.toolspecs import SUBCOMMANDS, TOOL_IMAGES, TOOLS, Arg
 
 MAX_OUTPUT = 200 * 1024 * 1024
 MIN_FREE_DISK = 1024 * 1024 * 1024
@@ -65,7 +65,8 @@ AGENT_ACTIONS: dict[str, set[Action]] = {
                                  Action.PROVIDE_CREDENTIALS},
     "threat_modeling": {Action.READ_SOURCE, Action.LLM_CALL},
     "security": SCANNING | CONTAINERS | {Action.EXTERNAL_TARGET, Action.LLM_CALL, Action.PROVIDE_CREDENTIALS},
-    "functional": CONTAINERS | {Action.LLM_CALL, Action.INSTALL_DEPENDENCIES, Action.PULL_IMAGE},
+    "functional": CONTAINERS | {Action.LLM_CALL, Action.INSTALL_DEPENDENCIES, Action.PULL_IMAGE,
+                                Action.PROVIDE_CREDENTIALS},
     "browser": CONTAINERS | {Action.LLM_CALL, Action.EXTERNAL_TARGET, Action.PROVIDE_CREDENTIALS},
     "api": CONTAINERS | {Action.LLM_CALL, Action.EXTERNAL_TARGET, Action.PROVIDE_CREDENTIALS},
     "cli_testing": CONTAINERS | {Action.LLM_CALL, Action.INSTALL_DEPENDENCIES},
@@ -78,6 +79,7 @@ AGENT_ACTIONS: dict[str, set[Action]] = {
     "integration": CONTAINERS | {Action.PULL_IMAGE},
     "quality": CONTAINERS | {Action.LLM_CALL, Action.READ_SOURCE},
     "standards": {Action.READ_SOURCE},
+    "supply": SCANNING,
 }
 
 RUN_FLAGS_VALUE = {"--name", "--network", "--network-alias", "--mount", "--workdir", "--env", "--user", "--memory",
@@ -235,7 +237,7 @@ class Gateway:
             if request.env:
                 raise Denied("docker requests may not set host variables")
             return self._classify_docker(request.args)
-        spec = TOOLS.get(request.tool)
+        spec = SUBCOMMANDS.get((request.tool, request.args[0] if request.args else "")) or TOOLS.get(request.tool)
         if spec is None:
             raise Denied(f"Tool {request.tool!r} is not on the allowlist")
         if set(request.env) - set(spec.env):
@@ -268,6 +270,12 @@ class Gateway:
         return spec.action
 
     def _check_path(self, kind: Arg, flag: str, value: str) -> None:
+        if kind is Arg.NONE:
+            raise Denied("This command takes no arguments besides its flags")
+        if kind is Arg.IMAGE:
+            if not self._inside(value, self.run_dir) or real(Path(value)).parent != self.run_dir / "images":
+                raise Denied(f"{flag} must name a file in this scan's folder for saved images")
+            return
         if kind is Arg.POLICY:
             # Not anywhere in the run directory: it also holds copies of the project, with the project's own settings.
             ours = self._inside(value, *ROOTS) or (
@@ -291,7 +299,7 @@ class Gateway:
             return Action.PULL_TOOL_IMAGE if args[1] in TOOL_IMAGES else Action.PULL_IMAGE
         if words[0] == "build":
             return self._classify_build(args[1:])
-        if words[0] in {"rm", "logs", "inspect", "stop", "stats", "wait"}:
+        if words[0] in {"rm", "logs", "inspect", "stop", "restart", "stats", "wait"}:
             allowed = {"--force", "--volumes", "--tail", "--timestamps", "--no-stream", "--format", "--time"}
             names = self._operands(args[1:], allowed, {"--tail", "--format", "--time"})
             self._own(names)
@@ -299,6 +307,8 @@ class Gateway:
         if words[0] == "image" and args[1:2] == ["inspect"]:
             self._operands(args[2:], {"--format"}, {"--format"})
             return Action.MANAGE_SANDBOX
+        if words == ["image", "save"]:
+            return self._classify_save(args[2:])
         if words == ["image", "rm"]:
             self._own(self._operands(args[2:], {"--force"}, set()))
             return Action.MANAGE_SANDBOX
@@ -315,6 +325,23 @@ class Gateway:
         if words[0] == "compose":
             return self._classify_compose(args[1:])
         raise Denied(f"docker {' '.join(words)} is not allowed")
+
+    def _classify_save(self, args: list[str]) -> Action:
+        """Copying an image out of Docker is limited to images this scan built or runs: others may be private."""
+        if len(args) != 3 or args[0] != "--output":
+            raise Denied("docker image save needs exactly --output FILE IMAGE")
+        self._check_path(Arg.IMAGE, "--output", args[1])
+        if args[2].startswith("-") or not (args[2].startswith(f"{self.network}-") or args[2] in self._images_in_use()):
+            raise Denied("Only images that belong to this scan may be saved")
+        return Action.MANAGE_SANDBOX
+
+    def _images_in_use(self) -> set[str]:
+        """What env.provision recorded before it started the application."""
+        try:
+            record = json.loads((self.run_dir / "provision" / "used.json").read_text(encoding="utf-8"))
+            return {str(item["image"]) for item in record}
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return set()
 
     def _operands(self, args: list[str], allowed: set[str], valued: set[str]) -> list[str]:
         operands, rest = [], iter(args)
@@ -491,10 +518,8 @@ class Gateway:
                     raise Denied(f"compose service {name} must set no-new-privileges")
                 if service.get("logging") != {"driver": "local"}:
                     raise Denied(f"compose service {name} must use the size-limited log driver")
-                for limit in ("mem_limit", "pids_limit"):
+                for limit in ("mem_limit", "pids_limit", "cpus"):
                     _limit(f"compose service {name}: {limit}", str(service.get(limit, "")))
-                if "cpus" in service:
-                    _limit(f"compose service {name}: cpus", str(service["cpus"]))
                 environment = service.get("environment") or {}
                 unset = [key for key, value in environment.items() if value is None] \
                     if isinstance(environment, dict) else [item for item in environment if "=" not in str(item)]

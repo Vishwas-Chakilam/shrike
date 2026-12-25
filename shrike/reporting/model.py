@@ -8,12 +8,12 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from shrike.catalog import STEPS, exclusion
+from shrike.catalog import STEPS, exclusion, limits
 from shrike.config import Config
 from shrike.contracts import (
     CaseStatus,
@@ -23,6 +23,7 @@ from shrike.contracts import (
     FindingStatus,
     Manifest,
     Model,
+    ReportSection,
     RequirementSet,
     ScanPlan,
     Severity,
@@ -39,7 +40,10 @@ from shrike.store import Store
 
 M = TypeVar("M", bound=BaseModel)
 
-SCHEMA_VERSION = "2.0"
+SCHEMA_VERSION = "2.1"
+MAX_SECTIONS = 20  # per step
+MAX_SECTION_ROWS = 500
+MAX_SECTION_BYTES = 2 * 1024 * 1024
 RAN = {StepStatus.PASSED.value, StepStatus.FAILED.value, StepStatus.COMPLETED.value}
 SKIPPED = StepStatus.SKIPPED.value
 NOT_RUN = "not_run"  # no result yet; the store also uses "running" and "waiting"
@@ -82,6 +86,10 @@ class ReportCase(TestCase):
     __test__ = False
     step: str
     section: str
+
+
+class StepSection(ReportSection):
+    step: str
 
 
 class DependencyRow(Model):
@@ -161,6 +169,7 @@ class Statistics(Model):
     llm_tokens: int = 0
     llm_cost_usd: float | None = None
     llm_cost: str = ""
+    skills: list[str] = []  # notes a person installed that were added to the model's instructions
     denials: list[Denial] = []
     approvals: list[Approval] = []
 
@@ -185,6 +194,7 @@ class ReportData(Model):
     created: str
     scope: list[str]
     complete: bool
+    limited: list[str] = []  # how the user narrowed the scan, so a clean result covers only part of the project
     incomplete_reasons: list[str]
     not_checked: list[str]  # in scope, but skipped or unsupported
     executive_summary: list[str]
@@ -205,6 +215,7 @@ class ReportData(Model):
     screenshots: list[Screenshot]
     evidence_included: bool = True
     statistics: Statistics
+    sections: list[StepSection] = []
 
     def select(self, kind: FindingKind, status: FindingStatus | None = None) -> list[ReportFinding]:
         return [item for item in self.findings if item.kind is kind and status in (None, item.status)]
@@ -246,8 +257,9 @@ def _coverage(store: Store, scan_id: str, config: Config,
         # A row left "running" or "waiting" may still carry the result of an earlier attempt: ignore it.
         current = result if result and result.status.value == status else None
         reason = current.reason if current else ""
-        if not row and excluded:
-            status, reason = SKIPPED, excluded
+        added_later = not row and store.scan(scan_id)["status"] == "completed"  # it could not be missing otherwise
+        if not row and (excluded or added_later):
+            status, reason = SKIPPED, excluded or "This check was added to Shrike after the scan"
         elif not row:
             reason = "It had not run when this report was written"
         elif status == "waiting":
@@ -261,7 +273,7 @@ def _coverage(store: Store, scan_id: str, config: Config,
         coverage.append(Coverage(
             name=spec.name, title=spec.title, agent=spec.agent, phase=spec.phase, section=spec.section,
             status=status, ran=status in RAN,
-            out_of_scope=status == SKIPPED and bool(excluded or unwanted or (choice and not choice.enabled)),
+            out_of_scope=status == SKIPPED and bool(excluded or added_later or unwanted or (choice and not choice.enabled)),
             summary=current.summary if current else "", reason=reason,
             gaps=current.coverage_gaps if current else [], attempt=row["attempt"] if row else 0,
             duration_s=_seconds(row["started"], row["finished"]) if row and current else None,
@@ -270,6 +282,29 @@ def _coverage(store: Store, scan_id: str, config: Config,
             section = "integration" if spec.name == "ext.mcp" else spec.section
             cases.append(ReportCase(**case.model_dump(), step=spec.name, section=section))
     return coverage, cases
+
+
+def _sections(run_dir: Path, coverage: list[Coverage], broken: list[str]) -> list[StepSection]:
+    """What steps saved as `sections/<step>/<name>`. A step that did not run to completion adds nothing."""
+    found: list[StepSection] = []
+    for step in coverage:
+        files = sorted((run_dir / "state" / "sections" / step.name).glob("*.json")) if step.ran else []
+        for path in files[:MAX_SECTIONS]:
+            try:
+                if path.stat().st_size > MAX_SECTION_BYTES:
+                    raise ValueError
+                section = StepSection(**ReportSection.model_validate_json(path.read_bytes()).model_dump(), step=step.name)
+            except (ValueError, OSError):
+                broken.append(f"{step.title}: the section {path.stem} is too large or could not be read, so it is "
+                              "missing from this report.")
+                continue
+            if (extra := len(section.rows) - MAX_SECTION_ROWS) > 0:
+                section.rows = section.rows[:MAX_SECTION_ROWS]
+                section.note = f"{plural(extra, 'more row')} left out of this report. {section.note}".strip()
+            found.append(section)
+        if len(files) > MAX_SECTIONS:
+            broken.append(f"{step.title}: {plural(len(files) - MAX_SECTIONS, 'more section')} left out of this report.")
+    return found
 
 
 def _finding(item: Finding) -> ReportFinding:
@@ -367,6 +402,12 @@ def _llm(rows: list[dict[str, Any]]) -> tuple[list[LLMStat], float | None, str]:
     return list(models.values()), known, f"${known:.4f}, calculated from the configured token prices"
 
 
+def _skills(store: Store, scan_id: str) -> list[str]:
+    used = {(str(item["name"]), str(item["source"])) for row in store.audit_log(scan_id) if row["event"] == "llm.skills"
+            for item in _detail(row["detail"]).get("used", [])}
+    return [f"{name} ({source})" for name, source in sorted(used)]
+
+
 def _statistics(store: Store, scan_id: str, coverage: list[Coverage], generated: str) -> Statistics:
     agents: dict[str, AgentStat] = {}
     for step in coverage:
@@ -386,7 +427,7 @@ def _statistics(store: Store, scan_id: str, coverage: list[Coverage], generated:
         agents=sorted(agents.values(), key=lambda item: -item.seconds), tools=tools, llm=llm,
         llm_calls=sum(item.calls for item in llm),
         llm_tokens=sum(item.input_tokens + item.output_tokens for item in llm),
-        llm_cost_usd=cost, llm_cost=cost_text, denials=denials,
+        llm_cost_usd=cost, llm_cost=cost_text, denials=denials, skills=_skills(store, scan_id),
         approvals=[Approval(action=row["action"], agent=row["agent"], summary=row["summary"] or "",
                             status=row["status"], created=row["created"], answered=row["answered"],
                             note=row["note"] or "") for row in store.approvals(scan_id)])
@@ -410,7 +451,7 @@ def _missing(coverage: list[Coverage], scan_status: str) -> tuple[list[str], lis
             quiet = item.status in {SKIPPED, StepStatus.UNSUPPORTED.value} and not stopped
             (not_checked if quiet else incomplete).append(
                 f"{item.title}: {item.status.replace('_', ' ')}. {item.reason}")
-    if not incomplete and not any(item.ran and item.section != "core" for item in coverage):
+    if not incomplete and not any(item.ran and item.section != "core" and item.phase != "verify" for item in coverage):
         incomplete.append("No assessment step ran to completion, so nothing was checked")
     return incomplete, not_checked
 
@@ -508,8 +549,7 @@ def _scope(config: Config, options: dict[str, Any]) -> list[str]:
     lines = [f"Mode: {scan.mode}."]
     if off := [name for name in ("security", "functional", "ui", "nonfunctional") if not getattr(scan, name)]:
         lines.append(f"Turned off in the configuration: {', '.join(off)}.")
-    if scan.only:
-        lines.append(f"Limited to: {', '.join(scan.only)}.")
+    lines += [f"{line}." for line in limits(scan)]
     if scan.offline:
         lines.append("Offline: scanners could not contact the network, so vulnerability data may be old or missing.")
     lines.append(f"Requirements document: {options.get('brd') or 'none supplied'}.")
@@ -558,6 +598,7 @@ def build(store: Store, scan_id: str) -> ReportData:
     requirements = load("requirements", RequirementSet)
     matrix = load("trace", TraceMatrix)
     coverage, cases = _coverage(store, scan_id, config, load("plan", ScanPlan))
+    sections = _sections(store.run_dir(scan_id), coverage, broken)
     generated = now()
     statistics = _statistics(store, scan_id, coverage, generated)
 
@@ -598,7 +639,8 @@ def build(store: Store, scan_id: str) -> ReportData:
     data = ReportData(
         shrike_version=tool_version(), generated_at=generated, scan_id=scan_id, project=project,
         target=scan["target"], mode=scan["mode"], scan_status=scan["status"], created=scan["created"],
-        scope=_scope(config, scan["options"]), complete=not incomplete, incomplete_reasons=incomplete,
+        scope=_scope(config, scan["options"]), complete=not incomplete, limited=limits(config.scan),
+        incomplete_reasons=incomplete,
         not_checked=not_checked,
         executive_summary=_executive(project, scan["mode"], findings, coverage, cases, trace, incomplete,
                                      not_checked),
@@ -613,7 +655,7 @@ def build(store: Store, scan_id: str) -> ReportData:
             manifest=manifest) if manifest else None,
         threat_model=threat_model, traceability=trace, traceability_note=note,
         dependencies=_dependencies(findings), remediation=_remediation(findings), screenshots=screenshots,
-        evidence_included=include, statistics=statistics)
+        evidence_included=include, statistics=statistics, sections=sections)
     # Everything above may quote the project, a tool or a model, so clean it all in one place.
     return ReportData.model_validate(clean_all(data.model_dump()))
 

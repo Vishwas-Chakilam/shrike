@@ -8,6 +8,7 @@ from shrike.gateway import Gateway
 from shrike.llm.budget import price_warnings
 from shrike.llm.client import OpenAICompatible
 from shrike.llm.connection import ConnectionReport, check_connection
+from shrike.skills import advisor
 from shrike.store import Store
 
 __all__ = ["ConnectionReport", "OpenAICompatible", "build_llm", "check_connection", "price_warnings"]
@@ -15,4 +16,4 @@ __all__ = ["ConnectionReport", "OpenAICompatible", "build_llm", "check_connectio
 
 def build_llm(config: Config, gateway: Gateway, store: Store, scan_id: str) -> LLM:
     """Never fails: with no provider configured, `complete` raises LLMUnavailable and steps fall back."""
-    return OpenAICompatible(config.llm, gateway, store, scan_id)
+    return OpenAICompatible(config.llm, gateway, store, scan_id, advisor(store, scan_id))

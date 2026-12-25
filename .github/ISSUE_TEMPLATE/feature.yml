@@ -1,0 +1,11 @@
+name: An idea
+description: A new check, a language, a framework or an easier way to do something
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes: {label: "What do you want to find out about your software, and why is that hard today?"}
+    validations: {required: true}
+  - type: textarea
+    id: idea
+    attributes: {label: "How could Shrike do it?"}

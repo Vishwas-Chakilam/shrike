@@ -25,6 +25,7 @@ from shrike.gateway import Cancelled, Gateway
 from shrike.llm import prompt
 from shrike.llm.budget import Budget, price_warnings
 from shrike.redaction import MASK, redact
+from shrike.skills import Advice, Advisor
 from shrike.store import Store
 
 # Always sent, because without an output limit there is no worst case to check against the budget.
@@ -126,11 +127,14 @@ def read_settings(config: LLMConfig) -> _Settings:
 
 
 class OpenAICompatible:
-    def __init__(self, config: LLMConfig, gateway: Gateway, store: Store, scan_id: str) -> None:
+    def __init__(self, config: LLMConfig, gateway: Gateway, store: Store, scan_id: str,
+                 advisor: Advisor | None = None) -> None:
         self.config = config
         self.gateway = gateway
         self.store = store
         self.scan_id = scan_id
+        self.advisor = advisor
+        self._advised: set[str] = set()
         self.warnings = price_warnings(config)
         self._cost_unknown = False
 
@@ -141,13 +145,18 @@ class OpenAICompatible:
         output_tokens = min(MAX_OUTPUT_TOKENS, max(1, self.config.context_window // 4))
         room = self.config.context_window - output_tokens - CORRECTION_TOKENS
         described = schema.model_json_schema()
-        messages = prompt.build(instructions, untrusted, described, room)
+        advice = self.advisor(agent, room // 5) if self.advisor else Advice()  # a tenth of the room, at 2 bytes a token
+        messages = prompt.build(instructions + advice.text, untrusted, described, room)
+        if advice.text and prompt.messages_tokens(messages) > room:
+            advice = advice.dropped()
+            messages = prompt.build(instructions, untrusted, described, room)
         if prompt.messages_tokens(messages) > room:
             raise LLMError(f"The instructions for {purpose!r} do not fit llm.context_window")
         problem = ""
         for _ in range(CORRECTIONS + 1):
             asked = [*messages, prompt.correction(problem)] if problem else messages
             text, cut_off = session.ask(asked, described, re.sub(r"\W", "_", schema.__name__)[:60], output_tokens)
+            self._note_advice(agent, advice)
             try:
                 return parse(text, schema)
             except _Unusable as error:
@@ -155,6 +164,12 @@ class OpenAICompatible:
                            else str(error))
         raise LLMError(f"The model's answer did not fit the schema for {purpose!r} after {CORRECTIONS + 1} attempts: "
                        f"{session.clean(problem)}")
+
+    def _note_advice(self, agent: str, advice: Advice) -> None:
+        """Say once per step and agent which skills the model was given."""
+        if advice.record and agent not in self._advised:
+            self._advised.add(agent)
+            self.store.audit(self.scan_id, agent, "llm.skills", advice.record)
 
     def note_unknown_cost(self, agent: str) -> None:
         """Leave one line in the audit log, so the report can say "unknown" and not $0."""

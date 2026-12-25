@@ -1,6 +1,8 @@
 {
   "must": [],
-  "allowed": [],
+  "allowed": [
+    {"name": "Published flaws of the public base image", "category": ["SCA"], "text": "in a container image"}
+  ],
   "must_not": [
     {"name": "Constant SQL with parameters", "cwe": ["CWE-89"]},
     {"name": "Program without a shell", "cwe": ["CWE-78"]},

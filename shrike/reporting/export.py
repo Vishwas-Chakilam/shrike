@@ -137,6 +137,6 @@ def to_sarif(data: ReportData) -> str:
             "columnKind": "unicodeCodePoints",
             "invocations": [{"executionSuccessful": data.complete, "toolExecutionNotifications": notes}],
             "results": [_result(item, order[_rule_id(item)]) for item in items],
-            "properties": {"scanId": data.scan_id, "complete": data.complete},
+            "properties": {"scanId": data.scan_id, "complete": data.complete, "limited": data.limited},
         }]}
     return json.dumps(report, indent=2) + "\n"

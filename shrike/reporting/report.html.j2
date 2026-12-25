@@ -82,7 +82,7 @@
 <ul>{% for item in items %}<li>{{ item.name }}{% if item.detail %}: {{ item.detail }}{% endif %} {{ place(item.file, item.line) }}</li>{% endfor %}</ul>
 {% endif %}
 {% endmacro %}
-{% set sections = ["Executive summary", "Assessment scope", "Application architecture", "Assessment methodology", "Threat model", "Security posture", "Vulnerability findings", "Functional test results", "Nonfunctional test results", "Business requirements traceability", "Screenshots and supporting evidence", "Dependency vulnerability inventory", "Remediation recommendations", "Assessment limitations", "Blocked and skipped tests", "Execution statistics and LLM expenditure"] %}
+{% set sections = ["Executive summary", "Assessment scope", "Application architecture", "Assessment methodology", "Threat model", "Security posture", "Vulnerability findings", "Functional test results", "Nonfunctional test results", "Business requirements traceability", "Screenshots and supporting evidence", "Dependency vulnerability inventory", "Remediation recommendations", "Assessment limitations", "Blocked and skipped tests", "Execution statistics and LLM expenditure"] + (["Additional results"] if data.sections else []) %}
 {% macro heading(number) %}<h2 id="s{{ number }}">{{ number }}. {{ sections[number - 1] }}</h2>{% endmacro %}
 <!doctype html>
 <html lang="en">
@@ -108,7 +108,11 @@
 {% if data.not_checked %}
 <div class="banner warn" role="note"><p><strong>Not checked.</strong> These steps in scope did not run. That is not a pass:</p>
 <ul>{% for reason in data.not_checked %}<li>{{ reason }}</li>{% endfor %}</ul></div>
-{% elif data.complete %}
+{% endif %}
+{% if data.limited %}
+<div class="banner warn" role="note"><p><strong>This scan was limited on purpose,</strong> so it does not describe the whole project:</p>
+<ul>{% for line in data.limited %}<li>{{ line }}</li>{% endfor %}</ul></div>
+{% elif data.complete and not data.not_checked %}
 <div class="banner good"><p><strong>Every step in scope ran.</strong>{% if not_run %} Steps outside the scope are listed in section 15.{% endif %}</p></div>
 {% endif %}
 
@@ -246,6 +250,7 @@
 <dt>LLM calls</dt><dd>{{ stats.llm_calls }}</dd>
 <dt>LLM tokens</dt><dd>{{ stats.llm_tokens }}</dd>
 <dt>LLM cost</dt><dd>{{ stats.llm_cost }}</dd>
+{% if stats.skills %}<dt>Skills given to the model</dt><dd>{{ stats.skills|join(', ') }}</dd>{% endif %}
 </dl>
 {% if stats.agents %}
 <div class="scroll"><table><caption>Agents (last attempt of each step; steps can overlap)</caption><thead><tr><th scope="col">Agent</th><th scope="col" class="num">Steps</th><th scope="col" class="num">Time</th><th scope="col" class="num">Retries</th></tr></thead><tbody>
@@ -274,6 +279,22 @@
 {% for item in stats.denials %}<tr><td>{{ item.at|when }}</td><td>{{ item.agent }}</td><td>{{ item.what|label }}</td><td>{{ "The user" if item.by_user else "Policy" }}</td><td class="wide">{{ item.reason }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% else %}<p>The gateway refused no request.</p>{% endif %}
+{% if data.sections %}
+
+{{ heading(17) }}
+{% for section in data.sections %}
+<h3>{{ section.title }}</h3>
+{% if section.introduction %}<p>{{ section.introduction }}</p>{% endif %}
+{% if section.rows %}
+<div class="scroll"><table><thead><tr>{% for name in section.columns %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead><tbody>
+{% for cells in section.rows %}
+<tr>{% for cell in cells %}<td{% if cell|length > 60 %} class="wide"{% endif %}>{{ cell }}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>This table is empty.</p>{% endif %}
+{% if section.note %}<p class="soft">{{ section.note }}</p>{% endif %}
+{% endfor %}
+{% endif %}
 </main>
 </body>
 </html>

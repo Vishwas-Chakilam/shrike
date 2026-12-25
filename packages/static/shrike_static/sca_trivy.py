@@ -31,7 +31,7 @@ STEP = "sca.trivy"
 TITLE = "Dependency check (Trivy)"
 
 
-def _score(item: dict[str, Any]) -> float | None:
+def score(item: dict[str, Any]) -> float | None:
     """The CVSS v3 score from the source Trivy used for the severity, else from NVD or GitHub."""
     scores = item.get("CVSS") or {}
     for source in (item.get("SeveritySource"), "nvd", "ghsa"):
@@ -49,7 +49,7 @@ def _vulnerabilities(ctx: StepContext, results: list[dict[str, Any]]) -> Iterato
                 ecosystem=result.get("Type") or "", purl=(item.get("PkgIdentifier") or {}).get("PURL") or "",
                 file=file or "", identifiers=[item["VulnerabilityID"], *(item.get("VendorIDs") or [])],
                 title=item.get("Title") or "", severity=item.get("Severity") or "",
-                fixed=item.get("FixedVersion") or None, cvss=_score(item), cwe=item.get("CweIDs") or [])
+                fixed=item.get("FixedVersion") or None, cvss=score(item), cwe=item.get("CweIDs") or [])
 
 
 def run(ctx: StepContext) -> StepResult:

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" role="img" aria-labelledby="t">
+<title id="t">Shrike logo: the head of a shrike with a black mask and a hooked beak</title>
+<path fill="#c2552d" d="M6 60C5 45 7 34 13 26L31 44L25 60Z"/>
+<path fill="#f1e9dc" d="M18 30H50C50 44 43 55 34 60H20Z"/>
+<path fill="#94a6bb" d="M11 30C11 14 22 5 34 5C43 5 50 11 51 21L51 26L14 34Z"/>
+<path fill="#15181e" d="M9 34C15 26 24 20 34 19L51 19V30C44 34 36 35 28 34C21 33 15 33 9 34Z"/>
+<path fill="#64748b" d="M51 19C57 19 61 23 62 32C59 30 55 30 51 30Z"/>
+<circle cx="40" cy="25.5" r="3" fill="#fff"/>
+</svg>

@@ -1,0 +1,58 @@
+# Runs Shrike on every merge request. Written by `shrike ci init`.
+#
+# Fill in before the first run:
+#   SHRIKE_WHEELS  a directory on the runner with a Shrike release: its wheels, requirements.txt and SHA256SUMS.
+#                  Shrike is private and on no package index. Never install the name "shrike" from an index.
+#   tags           a Linux runner of your own with a shell executor, Python 3.12, the Temporal CLI and the scanners that
+#                  `shrike doctor` lists. GitLab's shared runners do not have them. Give each machine one job at a time.
+# Do not run your own runners for merge requests from people you do not trust.
+shrike:
+  tags: [shrike]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  timeout: 1h
+  variables:
+    SHRIKE_WHEELS: ""
+    GIT_DEPTH: "@DEPTH@"
+    FF_GIT_URLS_WITHOUT_TOKENS: "true" # keeps the job token out of .git/config. Older runners ignore this
+  script:
+    - |
+      set -eu
+      if [ ! -f "$SHRIKE_WHEELS/SHA256SUMS" ]; then
+        echo "Set SHRIKE_WHEELS in this file to a directory with a Shrike release" >&2
+        exit 1
+      fi
+      work="$(mktemp -d)"
+      export SHRIKE_HOME="$work/home"
+      stop() {
+        if [ -f "$SHRIKE_HOME/temporal.pid" ]; then kill "$(cat "$SHRIKE_HOME/temporal.pid")" || true; fi
+        rm -rf "$work" || true
+      }
+      trap stop EXIT
+      # With -I and outside the checkout, so that no file of the merge request can take part in the installation.
+      cd "$SHRIKE_WHEELS"
+      sha256sum --check SHA256SUMS
+      python3 -I -m venv "$work/venv"
+      "$work/venv/bin/python" -I -m pip install --require-hashes -r requirements.txt
+      "$work/venv/bin/python" -I -m pip install --no-index --no-deps ./shrike*.whl
+      export PATH="$work/venv/bin:$PATH"
+      cd "$CI_PROJECT_DIR"
+      shrike doctor
+      # The last word on what is checked, so a merge request cannot switch checks off in its own shrike.yaml.
+      echo 'scan: {security: true, functional: true, ui: true, nonfunctional: true, offline: false, only: [], types: [], stop_after: null}' \
+        > "$work/shrike-ci.yaml"
+@NOTE@
+      # Exit code 0 passes. 1 means incomplete, 2 a finding of high severity or above, 3 a scan that was narrowed.
+      code=0
+      shrike scan . --mode @MODE@ --non-interactive --fail-on high --config "$work/shrike-ci.yaml" \
+        --format html --format json --format sarif --output "$work/report" || code=$?
+      shrike ci summary --output "$work/summary.md" || true
+      rm -rf shrike-report
+      mkdir shrike-report
+      cp -R "$work/report" "$work/summary.md" shrike-report/ || true
+      exit "$code"
+  # The report quotes your code. Everyone who can see the job can download it.
+  artifacts:
+    when: always
+    paths: [shrike-report/]
+    expire_in: 1 week

@@ -1,0 +1,27 @@
+{% import "parts.html.j2" as parts %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Scans{% endblock %} · Shrike</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+{% if live %}<noscript><meta http-equiv="refresh" content="10"></noscript>{% endif %}
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top"><div>
+<a class="brand" href="/">Shrike</a>
+<span class="soft">Read only. Actions stay in the terminal.</span>
+<span id="live" class="soft" role="status"></span>
+</div></header>
+<main id="main" tabindex="-1"{% if live %} data-live="{% block summary %}{% endblock %}"{% endif %}>
+{% if killed %}
+<section class="banner warn"><h2>The kill switch is on</h2><p>Every scan was told to stop, and new ones are refused. To allow scans again, run:</p>{{ parts.command("shrike cancel --clear") }}</section>
+{% endif %}
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

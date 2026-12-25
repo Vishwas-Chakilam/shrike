@@ -14,6 +14,7 @@ Shrike reads and runs software that may be hostile. It assumes that these can be
 - requirements documents
 - the running application, its responses and its container images
 - everything a tool, an MCP server or a language model returns
+- a coding assistant that uses Shrike's own server
 
 It protects your computer, your credentials, your source code and the honesty of the report.
 
@@ -22,6 +23,13 @@ It trusts your user account, `$SHRIKE_HOME`, files you pass with `--config`, the
 ## How requests are controlled
 
 An agent cannot run anything itself. It hands a structured request to the gateway (`shrike/gateway.py`), which works out from the actual arguments what the request would do. The gateway then applies a fixed policy: allow, ask or deny. Language model output is parsed as data against a schema and never reaches a command line without this check.
+
+## Parts that others may talk to
+
+- **Feature packages** are part of Shrike and run with the same rights as its core. Only the packages listed in `shrike/packages.py` are loaded, and what their agents may do is set in the gateway, not in the package. A scanned project cannot add one. Install wheels only from your own release, because Shrike is on no public index.
+- **The dashboard** (`shrike dashboard`) only reads. It listens on 127.0.0.1, checks the `Host` header, and needs the secret link that the command prints. Anyone on this computer who has the link can read your findings until you stop it.
+- **The assistant server** (`shrike assistant serve`) works over standard input and output, without a network port. It scans only the folders named when it is started. It cannot approve, cancel or configure anything, and it ignores actions you approved in advance for your own scans. An assistant that can also run commands on your computer can run `shrike` itself, which Shrike cannot prevent.
+- **Skills** are advice added to a language model's instructions. They come from Shrike's packages and `$SHRIKE_HOME/skills`, never from the scanned project, and cannot grant an action or decide a finding. Read a skill before you add it.
 
 ## Security requirements
 
@@ -39,10 +47,10 @@ An agent cannot run anything itself. It hands a structured request to the gatewa
 | SEC-08 | Prompt injection defenses | Partly | Untrusted text is fenced and labelled as data. A model can still be misled, so its output has no authority: it cannot verify or dismiss a finding, or authorize an action |
 | SEC-09 | Short-lived authorization tokens | Met | Each grant works once, for one exact request, for 60 seconds. Grants exist only in memory inside Shrike's process |
 | SEC-10 | Centralized secrets management | Partly | Configuration accepts only references to environment variables or OpenBao/Vault. Shrike does not store, rotate or revoke secrets |
-| SEC-11 | Human approval for risky operations | Met | See the approvals table in [README.md](README.md). Without a person to ask, the action is blocked |
+| SEC-11 | Human approval for risky operations | Met | See the approvals table in [docs/usage.md](docs/usage.md#approvals). Without a person to ask, the action is blocked |
 | SEC-12 | Tool and target allowlists | Partly | Tools and Shrike's own images are allowlisted, and those images are pinned by digest. A target is approved per request rather than kept on a list. Images that a project's tests need, such as `golang`, are named by tag, and downloading one needs approval |
 | SEC-13 | Argument validation | Met | Every flag, path, mount, container option and Compose key is checked against an allowlist |
-| SEC-14 | Sensitive data redaction | Partly | Evidence, reports, audit entries and prompts are masked by pattern, which can miss some secrets. Raw tool logs are masked when the scan writes its report, so they are readable while a scan runs, and after a crash until it is resumed. Text inside screenshots is not masked |
+| SEC-14 | Sensitive data redaction | Partly | Evidence, reports, audit entries and prompts are masked by pattern, which can miss some secrets. Raw tool logs are masked when the scan writes its report, so they are readable while a scan runs, and after a crash until it is resumed. Secrets found in git history are named by commit and file, never quoted. Text inside screenshots is not masked |
 | SEC-15 | Audit logging | Partly | Decisions, tool runs and answers are recorded (`shrike audit`). The log is an ordinary database that your account can change |
 | SEC-16 | Emergency kill switch | Met | `shrike cancel --all` stops running tools and blocks new scans |
 | SEC-17 | No direct agent-to-MCP execution | Met | Only calls written in your own configuration are made, through the gateway, in a container without network |
@@ -54,6 +62,7 @@ An agent cannot run anything itself. It hands a structured request to the gatewa
 
 - **Docker is powerful.** Anyone who can use Docker can usually control the computer. A container escape would defeat the isolation, so keep Docker updated and scan untrusted projects on a separate machine.
 - **Approving a build or install runs third-party code with internet access** in a container. The build receives a copy of the project without the key files Shrike recognizes, and with made-up values in `.env` files.
+- **Test accounts are used against Shrike's own copy of the application**, or against a target you approved. Shrike asks first, creates its own records only in its copy, and never guesses a password. Use accounts made for testing, never a real person's.
 - **The project's own tests and CLI run on a full, read-only view of the project**, including real `.env` files, but in containers without network access.
 - **A configured model provider receives parts of your source code.** Masking happens first, but use a provider you trust with your code.
 - **The local Temporal server has no login.** It listens only on this computer, but other users of the same computer can reach it.

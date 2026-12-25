@@ -11,12 +11,12 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
 import httpx
 import yaml
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from shrike.contracts import Action, Model
 from shrike.redaction import register_secret
@@ -72,6 +72,9 @@ class ScanConfig(Model):
     ui: bool = True
     nonfunctional: bool = True
     only: list[str] = Field([], description="Specific scan: step names or prefixes such as sast or sca.osv")
+    types: list[str] = Field([], description="Specific scan: kinds of check such as sast. See `shrike types`")
+    stop_after: Literal["discover", "static", "plan", "provision", "dynamic"] | None = Field(
+        None, description="Last phase to run. Cleanup, verification and the report always follow")
     offline: bool = Field(False, description="No scanner may contact the network")
 
 
@@ -108,6 +111,8 @@ class TestAccount(Model):
     username_field: str = "username"
     password_field: str = "password"
     success_text: str = Field("", description="Text shown only after a successful login")
+    name: str = Field("", max_length=60, description="What reports call this account")
+    role: str = Field("", max_length=60, description="Accounts with different roles may see different things")
 
 
 class MCPCall(Model):
@@ -136,6 +141,25 @@ class Config(Model):
     observability: ObservabilityConfig = ObservabilityConfig()
     mcp: dict[str, MCPServer] = {}
     test_account: TestAccount | None = None
+    test_accounts: list[TestAccount] = Field([], description="At most two, with test_account. The second one shows "
+                                             "whether one user can read what belongs to another")
+
+    @model_validator(mode="after")
+    def _accounts(self) -> Self:
+        if self.test_account is None and self.test_accounts:
+            self.test_account = self.test_accounts[0]
+        names = [item.username.strip().casefold() for item in self.accounts]
+        if len(names) > 2:
+            raise ValueError("At most two test accounts can be used, counting test_account")
+        if len(set(names)) < len(names):
+            raise ValueError("The two test accounts need different user names")
+        return self
+
+    @property
+    def accounts(self) -> list[TestAccount]:
+        """Every test account, the main one first."""
+        main = [self.test_account] if self.test_account else []
+        return main + [item for item in self.test_accounts if item != self.test_account]
 
 
 def resolve(value: str) -> str | None:
@@ -238,7 +262,7 @@ def load(target: Path | None = None, explicit: Path | None = None) -> tuple[Conf
         raise ConfigError(str(error)) from error
     for name, value in (("llm.api_key", config.llm.api_key),
                         ("observability.authorization", config.observability.authorization),
-                        ("test_account.password", config.test_account.password if config.test_account else "")):
+                        *(("test_account.password", item.password) for item in config.accounts)):
         if value and not is_reference(value):
             raise ConfigError(f"{name} must be a reference such as ${{LLM_API_KEY}} or openbao:path#field")
     return config, warnings

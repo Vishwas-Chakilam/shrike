@@ -9,7 +9,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from shrike import toolspecs
-from shrike.config import ConfigError, resolve
+from shrike.config import ConfigError, TestAccount, resolve
 from shrike.context import StepContext
 from shrike.contracts import Action, CaseStatus, StepResult, StepStatus, TestCase, ToolOutcome
 from shrike.gateway import Denied
@@ -197,23 +197,47 @@ def account_for(ctx: StepContext, agent: str, name: str, target: Target) -> Iter
     if account is None:
         yield None
         return
+    with _hand_over(ctx, agent, name, target, [account]) as login:
+        yield login
+
+
+@contextmanager
+def accounts_for(ctx: StepContext, agent: str, name: str, target: Target) -> Iterator[Login | None]:
+    """Like account_for, but the sidecar receives a list with every configured account."""
+    if not ctx.config.accounts:
+        yield None
+        return
+    with _hand_over(ctx, agent, name, target, ctx.config.accounts, together=True) as login:
+        yield login
+
+
+@contextmanager
+def _hand_over(ctx: StepContext, agent: str, name: str, target: Target, accounts: Sequence[TestAccount],
+               together: bool = False) -> Iterator[Login]:
+    named = " and ".join(repr(account.username) for account in accounts)
+    plural = "s" if len(accounts) > 1 else ""
     denied = ""
     try:
         ctx.gateway.confirm(agent, Action.PROVIDE_CREDENTIALS,
-                            f"Sign in to {target.shown_url} as test account {account.username!r}")
+                            f"Sign in to {target.shown_url} as test account{plural} {named}")
     except Denied as error:  # the rest of the step is still worth running, and says that it was not signed in
         denied = str(error)
     if denied:
-        yield Login(problem=f"the test account may not be used: {denied}")
+        yield Login(problem=f"the test account{plural} may not be used: {denied}")
         return
-    password, reason = None, f"{account.password} has no value"
-    try:
-        password = resolve(account.password)
-    except ConfigError as error:
-        reason = str(error)
-    if not password:
-        yield Login(problem=f"the test account's password is not available: {reason}")
-        return
+    ready: list[dict[str, Any]] = []
+    secrets: list[str] = []
+    for account in accounts:
+        password, reason = None, f"{account.password} has no value"
+        try:
+            password = resolve(account.password)
+        except ConfigError as error:
+            reason = str(error)
+        if not password:
+            yield Login(problem=f"the password of test account {account.username!r} is not available: {reason}")
+            return
+        ready.append(account.model_dump() | {"password": password})
+        secrets += disguises(password) + disguises(f"{account.username}:{password}")
     parent = real(ctx.run_dir) / "login"
     folder = parent / name
     file = folder / "account.json"
@@ -223,8 +247,8 @@ def account_for(ctx: StepContext, agent: str, name: str, target: Target) -> Iter
         discard(folder)
         folder.mkdir()
         folder.chmod(0o777)
-        file.write_text(json.dumps(account.model_dump() | {"password": password}), encoding="utf-8")
-        yield Login(folder, "", disguises(password) + disguises(f"{account.username}:{password}"))
+        file.write_text(json.dumps(ready if together else ready[0]), encoding="utf-8")
+        yield Login(folder, "", sorted(secrets, key=len, reverse=True))
     finally:
         file.unlink(missing_ok=True)
         discard(folder)

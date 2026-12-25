@@ -14,6 +14,7 @@ import pypdf
 
 from shrike.discovery.files import decode, is_link, read_regular
 from shrike.discovery.structured import Malformed, load_xml
+from shrike.paths import real
 from shrike_requirements.pdf_text import Page, read_page, to_text
 from shrike_requirements.scope import about_scope, title_like
 
@@ -35,9 +36,9 @@ def read_document(path: Path, target: Path, checkpoint: Callable[[], None] = lam
         raise DocumentError(f"Unsupported document type {suffix or '(none)'}. Use PDF, DOCX, Markdown or text")
     try:
         # A path inside the project belongs to its author, who must not be able to redirect it elsewhere.
-        if path.is_relative_to(target) and not path.resolve().is_relative_to(target.resolve()):
+        if path.is_relative_to(target) and not real(path).is_relative_to(real(target)):
             raise DocumentError("The document is a link that leaves the project")
-        data = read_regular(path.resolve() if is_link(path) else path, MAX_BYTES)
+        data = read_regular(real(path) if is_link(path) else path, MAX_BYTES)
     except FileNotFoundError:
         raise DocumentError("The document does not exist") from None
     except OSError as error:

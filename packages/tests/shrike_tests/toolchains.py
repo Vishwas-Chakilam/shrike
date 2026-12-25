@@ -30,6 +30,7 @@ from shrike_tests.runners import (
     has_file,
     has_folder,
     join,
+    nearest,
     parent,
     parse_xml,
     read_output,
@@ -174,15 +175,6 @@ def find(target: Path, files: list[str]) -> tuple[list[Suite], list[str]]:
     return suites, gaps
 
 
-def _nearest(path: str, roots: set[str]) -> str | None:
-    folder = parent(path)
-    while folder not in roots:
-        if folder == ".":
-            return None
-        folder = parent(folder)
-    return folder
-
-
 def _folders(files: list[str], *names: str) -> set[str]:
     return {parent(path) for path in files if PurePosixPath(path).name in names}
 
@@ -192,7 +184,7 @@ def _group(runner: str, paths: list[str], roots: set[str], needs: str, gaps: lis
     grouped: dict[str, list[str]] = defaultdict(list)
     orphans = []
     for path in paths:
-        root = _nearest(path, roots)
+        root = nearest(path, roots)
         if root is None:
             orphans.append(path)
         else:
@@ -213,7 +205,7 @@ def _rust(target: Path, files: list[str], gaps: list[str]) -> list[Suite]:
     roots = _folders(files, "Cargo.toml")
     spaces = {root for root in roots if re.search(r"^\[workspace", read_text(target, join(root, "Cargo.toml")),
                                                     re.MULTILINE)}
-    inside = {root for root in roots - spaces if _nearest(join(root, "x/y"), spaces) is not None}
+    inside = {root for root in roots - spaces if nearest(join(root, "x/y"), spaces) is not None}
     return _group("cargo", tests, roots - inside, "Cargo.toml", gaps)
 
 
@@ -221,10 +213,10 @@ def _java(target: Path, files: list[str], gaps: list[str]) -> list[Suite]:
     tests = [path for path in files if re.search(r"(?:^|/)src/test/.*\.(?:java|kt|groovy)$", path)]
     poms = _folders(files, "pom.xml")
     parents = {root for root in poms if "<modules>" in read_text(target, join(root, "pom.xml"))}
-    poms -= {root for root in poms - parents if _nearest(join(root, "x/y"), parents) is not None}
+    poms -= {root for root in poms - parents if nearest(join(root, "x/y"), parents) is not None}
     gradle = _folders(files, "settings.gradle", "settings.gradle.kts") or _folders(
         files, "build.gradle", "build.gradle.kts")
-    built = [path for path in tests if _nearest(path, poms) is not None]
+    built = [path for path in tests if nearest(path, poms) is not None]
     rest = [path for path in tests if path not in built]
     suites = [*_group("maven", built, poms, "pom.xml", gaps),
               *_group("gradle", rest, gradle, "pom.xml or Gradle build", gaps)]

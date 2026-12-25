@@ -1,0 +1,30 @@
+{% extends "scan.html.j2" %}
+{% block content %}
+<h2>Requirements</h2>
+{% if data.traceability %}
+<div class="scroll" tabindex="0" role="region" aria-label="Requirements"><table>
+<thead><tr><th scope="col">Result</th><th scope="col">Requirement</th><th scope="col">Origin</th><th scope="col">Tests</th><th scope="col">Note</th></tr></thead><tbody>
+{% for row in data.traceability %}
+<tr><td>{{ parts.status(row.result) if row.result != "failed" else parts.tag("bad", "failed") }}</td><td class="wide text"><strong>{{ row.requirement_id }}</strong> {{ row.text }}</td><td>{{ row.origin }}</td><td class="text">{{ row.case_ids|join(", ") or "None" }}</td><td class="text">{{ row.note }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}
+<p class="text">{{ "No requirement has been traced yet." if view.active else data.traceability_note }}</p>
+<p class="soft">To check a project against its requirements document, add it to the next scan with the option <code>--brd FILE</code>.</p>
+{% endif %}
+{% for section in data.sections %}
+<h2>{{ section.title }}</h2>
+{% if section.introduction %}<p class="text">{{ section.introduction }}</p>{% endif %}
+{% if section.rows %}
+<div class="scroll" tabindex="0" role="region" aria-label="{{ section.title }}"><table>
+<thead><tr>{% for name in section.columns %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead><tbody>
+{% for cells in section.rows %}<tr>{% for cell in cells %}<td class="text">{{ cell }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>This table is empty.</p>{% endif %}
+{% if section.note %}<p class="soft text">{{ section.note }}</p>{% endif %}
+{% else %}
+<h2>Standards</h2>
+{% set step = view.steps|selectattr("name", "equalto", "standards.coverage")|first|default(none) %}
+<p class="text">This scan has no table about testing standards.{% if step %} {{ step.title }}: {{ look(step.status)[1] }}. {{ step.reason }}{% endif %}</p>
+{% endfor %}
+{% endblock %}

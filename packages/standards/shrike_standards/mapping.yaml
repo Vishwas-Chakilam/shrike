@@ -1,0 +1,626 @@
+# Which of Shrike's steps look at part of which item. Titles and texts are Shrike's own words, not the standards'.
+#
+# checks   Steps that look at part of the item. A plain name counts once that step ran to completion. With `cases`, it
+#          also needs an executed test case of one of those categories. With `metric`, that metric must not be empty or 0.
+#          `{type: x}` stands for every step of that scan type.
+# tags     Labels in a finding's `owasp` list that belong here, besides the item's own id.
+# cwe      Weaknesses that belong here, for findings without such a label. Not used for flaws in dependencies.
+# problems Any problem these steps report belongs here.
+# category Finding categories that belong here as a whole.
+# rules    Rule names of findings that carry neither a label nor a weakness that would place them here.
+# missing  What these checks cannot show. Always required, because no item is ever covered completely.
+# full     (used rarely) The checks cover the whole item as described, so "no issues found" may be said if they all ran without gaps.
+# person   Without a finding, only a person can judge this item, whatever ran.
+
+- id: testing
+  title: Kinds of testing
+  version: ""
+  source: ""
+  about: The kinds of testing a team usually expects before a release.
+  items:
+    - id: Unit
+      title: Small parts of the code on their own
+      checks: [{step: func.existing, cases: [unit]}]
+      missing: Only the project's own tests ran. How much of the code they cover was not measured
+    - id: Integration
+      title: Parts of the system working together
+      checks: [{step: func.existing, cases: [integration, e2e]}]
+      missing: Only the project's own tests ran. Connections to outside services were not tested
+    - id: Functional
+      title: Features do what they should
+      checks:
+        - {step: func.generated, cases: [positive, negative, boundary, business]}
+        - {step: func.existing, cases: [unit, integration, e2e]}
+        - {step: func.journeys, cases: [journey]}
+        - cli.behaviour
+        - desktop.smoke
+      category: [FUNCTIONAL, DESKTOP]
+      missing: Whether the features match what users need. Review the traceability table with the product owner
+    - id: API
+      title: Behaviour of the programming interface
+      checks:
+        - {step: api.contract, cases: [api, negative]}
+        - {step: func.generated, cases: [positive, negative, boundary, business]}
+        - {step: func.journeys, cases: [journey]}
+        - quality.robustness
+      category: [API]
+      missing: Operations that change data, and sequences of calls, are tested only in part
+    - id: Contract
+      title: The interface matches its description
+      checks: [{step: api.contract, metric: openapi}]
+      rules: [schema, undocumented, unprotected]
+      missing: Contracts agreed with each consumer, and requests other than those Shrike considers safe
+    - id: UI
+      title: Pages and forms in a browser
+      checks: [{step: ui.browser, cases: [ui, negative]}, desktop.smoke]
+      category: [UI]
+      missing: Visual design, and longer tasks that need several pages
+    - id: Accessibility
+      title: Use by people with disabilities
+      checks: [{step: ui.browser, cases: [accessibility]}]
+      category: [ACCESSIBILITY]
+      missing: Automated rules find only some barriers. Test with a keyboard, a screen reader and real users
+    - id: Compatibility
+      title: Different browsers, devices and platforms
+      checks: [{step: ui.browser, cases: [ui]}]
+      missing: Only one browser engine at a few window sizes. Other browsers, real devices and platforms were not tried
+    - id: Performance
+      title: Speed under load
+      checks: [{step: perf.load, cases: [performance]}]
+      category: [PERFORMANCE]
+      missing: The load ran in a small sandbox, so results on production hardware and data will differ
+    - id: Regression
+      title: What changed since an earlier version
+      checks: [{type: regression}]
+      problems: true
+      missing: Behaviour that no test or check looks at can change unnoticed
+    - id: AccessControl
+      title: Who may see and do what
+      checks: [{step: access.control, metric: accounts}, {step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [285, 306, 639, 862, 863]
+      missing: Changing or deleting another user's records, and rules that depend on more than two accounts
+    - id: Journeys
+      title: Tasks of several steps, from start to end
+      checks: [{step: func.journeys, cases: [journey]}]
+      missing: Only journeys Shrike could recognise from the interface. Add the tasks that matter most to your users
+    - id: Fuzz
+      title: Unexpected input
+      checks: [{type: fuzz}]
+      problems: true
+      missing: A short run tries only a small part of all possible inputs
+    - id: SAST
+      title: Security of the source code
+      checks: [sast.semgrep, sast.builtin]
+      category: [SAST]
+      missing: Patterns for Python, JavaScript, TypeScript, Java and Go only. Flaws in logic, or across files, can be missed
+    - id: SCA
+      title: Known flaws in dependencies
+      checks: [sca.osv, sca.trivy]
+      category: [SCA]
+      full: true
+      missing: Flaws nobody has published yet, and whether the affected code is used
+    - id: Licences
+      title: Licences and bill of materials of dependencies
+      checks: [supply.sbom, supply.licenses]
+      category: [LICENSE]
+      missing: Whether each licence suits your product is a legal question
+    - id: Containers
+      title: Known flaws in container images
+      checks: [image.scan]
+      problems: true
+      missing: Images used only in production, and flaws nobody has published yet
+    - id: Secrets
+      title: Leaked credentials
+      checks: [secrets.gitleaks, secrets.history]
+      category: [SECRETS]
+      full: true
+      missing: Secrets that do not look like one, such as ordinary words used as a password
+    - id: DAST
+      title: Security of the running application
+      checks: [dast.passive, dast.zap]
+      category: [DAST]
+      missing: Only ordinary requests were sent. Weaknesses that show under attack need a penetration test
+    - id: IaC
+      title: Infrastructure and container configuration
+      checks: [infra.trivy]
+      category: [IAC]
+      full: true
+      missing: The real settings of servers and cloud accounts, which may differ from the files
+
+- id: owasp-top10-2025
+  title: OWASP Top 10
+  version: "2025"
+  source: https://top10.owasp.org/2025
+  about: Common risks of web applications.
+  items:
+    - id: A01:2025
+      title: Access control
+      checks: [sast.semgrep, {step: dast.passive, metric: protected_endpoints_tried}, {step: access.control, metric: accounts}]
+      tags: [A01:2021, A10:2021]
+      cwe: [22, 23, 36, 200, 201, 284, 285, 352, 425, 538, 548, 601, 639, 668, 862, 863, 918, 1275]
+      missing: Whether each user can reach only their own data and functions. Test with accounts of every role
+    - id: A02:2025
+      title: Security configuration
+      checks: [dast.passive, dast.zap, infra.trivy, sast.semgrep]
+      tags: [A05:2021]
+      category: [IAC]
+      cwe: [16, 489, 611, 614, 693, 942, 1004, 1021]
+      missing: The real production servers and cloud accounts
+    - id: A03:2025
+      title: Software supply chain
+      checks: [sca.osv, sca.trivy, supply.sbom, image.scan]
+      tags: [A06:2021]
+      category: [SCA]
+      missing: Build servers, developer tools, unmaintained packages and how updates are approved
+    - id: A04:2025
+      title: Cryptography
+      checks: [sast.semgrep, sast.builtin, dast.passive]
+      tags: [A02:2021]
+      cwe: [319, 326, 327, 328, 330, 331, 338, 347]
+      missing: Which data needs encryption, how keys are managed, and the TLS settings of production
+    - id: A05:2025
+      title: Injection
+      checks: [sast.semgrep, sast.builtin]
+      tags: [A03:2021]
+      cwe: [74, 77, 78, 79, 80, 88, 89, 90, 91, 94, 95, 96, 98, 643, 917, 1336]
+      missing: Code patterns only. No attack input was sent to the running application
+    - id: A06:2025
+      title: Secure design
+      tags: [A04:2021]
+      person: true
+      missing: Review the design and its threats. The threat model that standard and deep scans propose can be a starting point
+    - id: A07:2025
+      title: Authentication
+      checks: [{step: dast.passive, cases: [authentication]}, secrets.gitleaks]
+      tags: [A07:2021]
+      category: [SECRETS]
+      cwe: [287, 288, 295, 306, 307, 346, 384, 521, 613, 620, 640, 798]
+      missing: Password rules, multi-factor sign-in, account recovery and protection against guessing
+    - id: A08:2025
+      title: Software and data integrity
+      checks: [sast.semgrep, sast.builtin]
+      tags: [A08:2021]
+      cwe: [345, 353, 494, 502, 829, 915]
+      missing: Signing of releases and updates, and the security of the build pipeline
+    - id: A09:2025
+      title: Security logging and alerting
+      tags: [A09:2021]
+      cwe: [117, 223, 532, 778]
+      person: true
+      missing: Check that important events are logged, kept safe and lead to an alert that someone answers
+    - id: A10:2025
+      title: Handling of errors and unusual conditions
+      checks: [{step: api.contract, cases: [negative]}, dast.passive]
+      cwe: [209, 248, 252, 390, 391, 396, 476, 636, 703, 754, 755]
+      missing: What happens when a database, disk, network or outside service fails
+
+- id: owasp-top10-2021
+  title: OWASP Top 10
+  version: "2021"
+  source: https://top10.owasp.org/2021
+  about: The edition before 2025. Many policies and contracts still refer to it.
+  items:
+    - id: A01:2021
+      title: Access control
+      checks: [sast.semgrep, {step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [22, 23, 200, 201, 284, 285, 352, 425, 538, 548, 601, 639, 668, 862, 863, 1275]
+      missing: Whether each user can reach only their own data and functions. Test with accounts of every role
+    - id: A02:2021
+      title: Cryptography
+      checks: [sast.semgrep, sast.builtin, dast.passive]
+      cwe: [319, 326, 327, 328, 330, 331, 338, 347]
+      missing: Which data needs encryption, how keys are managed, and the TLS settings of production
+    - id: A03:2021
+      title: Injection
+      checks: [sast.semgrep, sast.builtin]
+      cwe: [74, 77, 78, 79, 80, 88, 89, 90, 91, 94, 95, 96, 98, 643, 917, 1336]
+      missing: Code patterns only. No attack input was sent to the running application
+    - id: A04:2021
+      title: Secure design
+      person: true
+      missing: Review the design and its threats. The threat model that standard and deep scans propose can be a starting point
+    - id: A05:2021
+      title: Security configuration
+      checks: [dast.passive, dast.zap, infra.trivy, sast.semgrep]
+      category: [IAC]
+      cwe: [16, 209, 489, 611, 614, 693, 942, 1004, 1021]
+      missing: The real production servers and cloud accounts
+    - id: A06:2021
+      title: Outdated and vulnerable components
+      checks: [sca.osv, sca.trivy]
+      category: [SCA]
+      missing: Packages that are unmaintained or unused, and software installed outside the project
+    - id: A07:2021
+      title: Identification and authentication
+      checks: [{step: dast.passive, cases: [authentication]}, secrets.gitleaks]
+      category: [SECRETS]
+      cwe: [287, 288, 295, 306, 307, 346, 384, 521, 613, 620, 640, 798]
+      missing: Password rules, multi-factor sign-in, account recovery and protection against guessing
+    - id: A08:2021
+      title: Software and data integrity
+      checks: [sast.semgrep, sast.builtin]
+      cwe: [345, 353, 494, 502, 829, 915]
+      missing: Signing of releases and updates, and the security of the build pipeline
+    - id: A09:2021
+      title: Security logging and monitoring
+      cwe: [117, 223, 532, 778]
+      person: true
+      missing: Check that important events are logged, kept safe and watched
+    - id: A10:2021
+      title: Requests the server can be tricked into sending
+      checks: [sast.semgrep]
+      cwe: [918]
+      missing: Code patterns only. Network rules that would limit the damage were not checked
+
+- id: owasp-api-2023
+  title: OWASP API Security Top 10
+  version: "2023"
+  source: https://api-security.owasp.org/editions/2023/en/0x11-t10
+  about: Common risks of programming interfaces.
+  items:
+    - id: API1:2023
+      title: Access to other users' objects
+      checks: [{step: access.control, metric: records}]
+      cwe: [639]
+      missing: Only reading records that Shrike created was tried. Test changing and deleting another user's objects too
+    - id: API2:2023
+      title: Authentication
+      checks: [{step: dast.passive, cases: [authentication]}, {step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [287, 306, 307, 384, 613]
+      missing: Token lifetime, protection against guessing, and operations that change data
+    - id: API3:2023
+      title: Access to single fields of an object
+      cwe: [213, 915]
+      person: true
+      missing: Compare the fields each role can read and change with what that role needs
+    - id: API4:2023
+      title: Limits on use of resources
+      cwe: [400, 770, 799]
+      missing: Shrike has no check for this. Test limits on request rate, size, page length and paid services
+    - id: API5:2023
+      title: Access to functions
+      checks: [{step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [285, 306, 862, 863]
+      missing: Only requests without signing in were tried. Test administrative functions as an ordinary user
+    - id: API6:2023
+      title: Automated abuse of business processes
+      person: true
+      missing: Decide which processes would cause harm if a program used them thousands of times
+    - id: API7:2023
+      title: Requests the server can be tricked into sending
+      checks: [sast.semgrep]
+      cwe: [918]
+      missing: Code patterns only. No such request was tried
+    - id: API8:2023
+      title: Security configuration
+      checks: [dast.passive, dast.zap, infra.trivy]
+      cwe: [209, 319, 489, 538, 548, 693, 942]
+      missing: The real production gateway and servers
+    - id: API9:2023
+      title: Inventory of interfaces and versions
+      person: true
+      missing: Compare the endpoints listed in this report with what is deployed, including old versions
+    - id: API10:2023
+      title: Trust in other services' interfaces
+      checks: [sast.semgrep, sast.builtin]
+      cwe: [295]
+      missing: Only code that turns off certificate checks. Whether answers from other services are validated is unknown
+
+- id: owasp-llm-2025
+  title: OWASP Top 10 for LLM Applications
+  version: "2025"
+  source: https://genai.owasp.org/llm-top-10/
+  about: Common risks of applications that use a language model.
+  items:
+    - id: LLM01:2025
+      title: Prompt injection
+      checks: [ai.review]
+      rules: [llm-prompt-injection]
+      missing: The code was read. The running application was not tested with hostile prompts
+    - id: LLM02:2025
+      title: Disclosure of sensitive information
+      rules: [llm-data-exposure]
+      person: true
+      missing: Decide what the model may see and say, and try to make it reveal more
+    - id: LLM03:2025
+      title: Supply chain of models and tools
+      checks: [ai.review]
+      missing: Origin and licence of models and data. Libraries are covered by the check for flaws in dependencies
+    - id: LLM04:2025
+      title: Poisoned data and models
+      person: true
+      missing: Review where training, tuning and retrieval data comes from and who can change it
+    - id: LLM05:2025
+      title: Unsafe use of model output
+      checks: [ai.review]
+      rules: [llm-output-handling]
+      missing: Output that passes through several functions or files before it is used
+    - id: LLM06:2025
+      title: Too much power for agents
+      checks: [ai.review]
+      rules: [llm-excessive-agency]
+      missing: Whether each tool's rights fit its task, and which actions need a person's approval
+    - id: LLM07:2025
+      title: Leaked system prompts
+      checks: [ai.review]
+      missing: Whether the running model gives its instructions away
+    - id: LLM08:2025
+      title: Vector stores and embeddings
+      missing: Shrike has no check for this. Test that a search returns only documents the user may read
+    - id: LLM09:2025
+      title: Wrong or misleading answers
+      person: true
+      missing: Measure the quality of answers for your use, and tell users about the limits
+    - id: LLM10:2025
+      title: Unlimited use
+      missing: Shrike has no check for this. Test limits on request size, rate and cost per user
+
+- id: owasp-wstg-4.2
+  title: OWASP Web Security Testing Guide
+  version: "4.2"
+  source: https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/
+  about: Its test categories. Each holds many tests, of which Shrike does a few.
+  items:
+    - id: WSTG-INFO
+      title: Gathering information
+      checks: [dast.passive, dast.zap]
+      cwe: [200, 497]
+      missing: What search engines and public sources reveal, and a full map of the application
+    - id: WSTG-CONF
+      title: Configuration and deployment
+      checks: [dast.passive, dast.zap, infra.trivy]
+      category: [IAC]
+      cwe: [319, 489, 538, 548, 668, 693]
+      missing: Old files, administration pages, cloud storage and subdomains
+    - id: WSTG-IDNT
+      title: Identities and accounts
+      person: true
+      missing: Review roles, registration, and whether the application reveals which accounts exist
+    - id: WSTG-ATHN
+      title: Authentication
+      checks: [{step: dast.passive, cases: [authentication]}]
+      cwe: [287, 306, 307, 521, 640, 798]
+      missing: Lockout, password rules, account recovery and multi-factor sign-in
+    - id: WSTG-ATHZ
+      title: Authorization
+      checks: [{step: dast.passive, metric: protected_endpoints_tried}, {step: access.control, metric: accounts}, sast.semgrep]
+      cwe: [22, 23, 285, 306, 639, 862, 863]
+      missing: Changing another user's records, and roles beyond the two test accounts
+    - id: WSTG-SESS
+      title: Sessions
+      checks: [{step: dast.passive, cases: [authentication]}]
+      cwe: [352, 384, 613, 614, 1004, 1275]
+      missing: Requests forged from other sites, session time limits and parallel sessions
+    - id: WSTG-INPV
+      title: Input validation
+      checks: [sast.semgrep, sast.builtin, {step: api.contract, cases: [negative]}]
+      cwe: [20, 77, 78, 79, 89, 90, 91, 94, 95, 98, 611, 643, 918, 1336]
+      missing: No attack input was sent to the running application
+    - id: WSTG-ERRH
+      title: Error handling
+      checks: [dast.passive, {step: api.contract, cases: [negative]}]
+      cwe: [209, 755]
+      missing: Errors that appear only in rare situations
+    - id: WSTG-CRYP
+      title: Cryptography
+      checks: [sast.semgrep, dast.passive]
+      cwe: [295, 319, 326, 327, 328, 330, 338, 347]
+      missing: The TLS settings of production
+    - id: WSTG-BUSL
+      title: Business logic
+      person: true
+      missing: Try to misuse each business process, for example by skipping or repeating steps
+    - id: WSTG-CLNT
+      title: Code that runs in the browser
+      checks: [sast.semgrep, dast.passive, dast.zap]
+      cwe: [79, 601, 942, 1021]
+      missing: Browser storage, messages between windows, and scripts loaded from elsewhere
+    - id: WSTG-APIT
+      title: Programming interfaces
+      checks: [{step: api.contract, cases: [api, negative]}]
+      category: [API]
+      missing: GraphQL beyond whether it describes itself, and access between users
+
+- id: owasp-asvs-5.0.0
+  title: OWASP Application Security Verification Standard
+  version: 5.0.0
+  source: https://github.com/OWASP/ASVS/tree/v5.0.0/5.0/en
+  about: Its chapters. Each holds many requirements, and most need a review of the design or the code by a person.
+  items:
+    - id: V1
+      title: Encoding and cleaning of data
+      checks: [sast.semgrep, sast.builtin]
+      cwe: [77, 78, 79, 89, 90, 91, 94, 95, 98, 502, 611, 643, 918, 1336]
+      missing: Code patterns only. Encoding in every place where data is shown or passed on
+    - id: V2
+      title: Input validation and business logic
+      checks: [{step: api.contract, cases: [negative]}, {step: func.generated, cases: [negative, boundary, business]}]
+      cwe: [20, 799]
+      missing: Business rules, their limits and protection against automation
+    - id: V3
+      title: Security of the web pages
+      checks: [dast.passive, dast.zap]
+      cwe: [346, 352, 601, 614, 693, 942, 1004, 1021, 1275]
+      missing: Requests forged from other sites, and scripts loaded from elsewhere
+    - id: V4
+      title: Web services and APIs
+      checks: [{step: api.contract, cases: [api, negative]}]
+      category: [API]
+      missing: WebSocket, GraphQL limits and how proxies pass messages on
+    - id: V5
+      title: Files
+      checks: [sast.semgrep]
+      cwe: [22, 23, 73, 98, 434]
+      missing: Checks of type, size and content of uploads, and safe storage and download
+    - id: V6
+      title: Authentication
+      checks: [{step: dast.passive, cases: [authentication]}]
+      cwe: [287, 306, 307, 521, 620, 640]
+      missing: Password rules, multi-factor sign-in, account recovery and identity providers
+    - id: V7
+      title: Sessions
+      checks: [{step: dast.passive, cases: [authentication]}]
+      cwe: [384, 613]
+      missing: Time limits, ending all sessions, and signing in again for sensitive actions
+    - id: V8
+      title: Authorization
+      checks: [{step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [284, 285, 306, 639, 862, 863]
+      missing: Rules for each role, object and field
+    - id: V9
+      title: Tokens that carry their own data
+      checks: [sast.semgrep]
+      cwe: [347]
+      missing: Only code that skips the signature check. Lifetime, purpose and audience of tokens
+    - id: V10
+      title: OAuth and OpenID Connect
+      missing: Shrike has no check for this. Review each client and server against the chapter
+    - id: V11
+      title: Cryptography
+      checks: [sast.semgrep]
+      cwe: [326, 327, 328, 330, 331, 338]
+      missing: Inventory and life cycle of keys, and less common algorithms
+    - id: V12
+      title: Encrypted connections
+      checks: [sast.semgrep, sast.builtin, dast.passive]
+      cwe: [295, 319]
+      missing: The TLS settings of production, and connections between internal services
+    - id: V13
+      title: Configuration
+      checks: [secrets.gitleaks, infra.trivy, dast.passive]
+      category: [SECRETS, IAC]
+      cwe: [200, 250, 489, 497, 538, 548, 668, 798]
+      missing: The production settings, and how secrets are stored and changed
+    - id: V14
+      title: Protection of data
+      cwe: [359, 524, 525]
+      person: true
+      missing: Decide which data is sensitive, then check where it is stored, cached, sent and deleted
+    - id: V15
+      title: Secure coding and architecture
+      checks: [sca.osv, sca.trivy]
+      category: [SCA]
+      cwe: [362, 829, 915]
+      missing: Documentation of risky components, defensive coding, and safe use of threads
+    - id: V16
+      title: Security logging and error handling
+      checks: [dast.passive, {step: api.contract, cases: [negative]}]
+      cwe: [117, 209, 532, 755, 778]
+      missing: Only error messages. Whether security events are logged and the logs protected is unknown
+    - id: V17
+      title: WebRTC
+      missing: Shrike has no check for this. It matters only for applications with live audio, video or data between users
+
+- id: cwe-top25-2026
+  title: CWE Top 25
+  version: "2026"
+  source: https://cwe.mitre.org/top25/archive/2026/2026_cwe_top25.html
+  about: Weaknesses that caused many real vulnerabilities, in the order of the list.
+  items:
+    - id: CWE-79
+      title: Cross-site scripting
+      checks: [sast.semgrep]
+      cwe: [79, 80]
+      missing: Code patterns only. No script was sent to the running application
+    - id: CWE-78
+      title: Operating system command injection
+      checks: [sast.semgrep, sast.builtin]
+      cwe: [78]
+      missing: Code patterns only. Commands built across several files can be missed
+    - id: CWE-89
+      title: SQL injection
+      checks: [sast.semgrep]
+      cwe: [89, 564]
+      missing: Code patterns only. Queries built across several files can be missed
+    - id: CWE-306
+      title: Missing authentication
+      checks: [{step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [306]
+      missing: Only routes the source marks as protected, and only reading. Decide which routes need protection
+    - id: CWE-284
+      title: Access control in general
+      checks: [{step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [284, 285, 287, 306, 346, 384, 639, 862, 863, 942]
+      missing: Rules between users and between roles
+    - id: CWE-94
+      title: Code injection
+      checks: [sast.semgrep]
+      cwe: [94, 95, 96, 1336]
+      missing: Code patterns only. Dynamic code built across several files can be missed
+    - id: CWE-22
+      title: Path traversal
+      checks: [sast.semgrep]
+      cwe: [22, 23, 36]
+      missing: Code patterns only. No such path was requested
+    - id: CWE-502
+      title: Loading untrusted serialized data
+      checks: [sast.semgrep, sast.builtin]
+      cwe: [502]
+      missing: Code patterns only, for common libraries
+    - &memory
+      id: CWE-416
+      title: Memory used after it was freed
+      cwe: [416]
+      missing: Shrike has no check for this. It matters for languages such as C and C++, where compilers have tools for it
+    - id: CWE-862
+      title: Missing authorization
+      checks: [{step: dast.passive, metric: protected_endpoints_tried}]
+      cwe: [306, 862]
+      missing: Only requests without signing in. Test every role
+    - id: CWE-20
+      title: Input validation
+      checks: [{step: api.contract, cases: [negative]}, {step: func.generated, cases: [negative, boundary]}]
+      cwe: [20]
+      missing: Only a few kinds of wrong input
+    - {<<: *memory, id: CWE-787, title: Writing outside a buffer, cwe: [787]}
+    - id: CWE-918
+      title: Server-side request forgery
+      checks: [sast.semgrep]
+      cwe: [918]
+      missing: Code patterns only. No such request was tried
+    - id: CWE-287
+      title: Authentication
+      checks: [{step: dast.passive, cases: [authentication]}, sast.semgrep]
+      cwe: [287, 295, 306, 307, 384, 798]
+      missing: Password rules, account recovery and multi-factor sign-in
+    - id: CWE-434
+      title: Upload of dangerous files
+      cwe: [434]
+      missing: Shrike has no check for this. Upload files of the wrong type, size and content
+    - {<<: *memory, id: CWE-122, title: Overflow of a buffer on the heap, cwe: [122]}
+    - id: CWE-288
+      title: Ways around authentication
+      cwe: [288, 425]
+      person: true
+      missing: Look for other paths to protected functions, such as old versions and internal ports
+    - id: CWE-269
+      title: Management of privileges
+      checks: [infra.trivy, ai.review]
+      cwe: [250, 269]
+      missing: Only containers and agent tools. How the application grants and removes rights is unknown
+    - {<<: *memory, id: CWE-121, title: Overflow of a buffer on the stack, cwe: [121]}
+    - {<<: *memory, id: CWE-125, title: Reading outside a buffer, cwe: [125]}
+    - id: CWE-200
+      title: Exposure of sensitive information
+      checks: [dast.passive, dast.zap]
+      cwe: [200, 209, 497, 538, 548]
+      missing: Whether the application shows data to people who should not see it
+    - id: CWE-863
+      title: Wrong authorization
+      cwe: [863, 639, 942]
+      person: true
+      missing: Test every role, and access between users
+    - id: CWE-693
+      title: Missing or weak protection
+      checks: [dast.passive, dast.zap, sast.semgrep]
+      cwe: [319, 326, 327, 328, 338, 345, 347, 614, 693]
+      missing: Protection inside the application, and in the network around it
+    - id: CWE-77
+      title: Command injection in general
+      checks: [sast.semgrep, sast.builtin, ai.review]
+      cwe: [77, 78, 1427]
+      missing: Code patterns only, for operating system commands and prompts
+    - id: CWE-98
+      title: Remote files included by PHP
+      cwe: [98]
+      missing: Shrike has no check for this. It matters only for PHP

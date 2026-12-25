@@ -5,6 +5,7 @@
 | `webshop` | Realistic web shop with deliberate weaknesses, a failing test and one unimplemented requirement |
 | `cleanapp` | Well-written equivalent. Anything of low severity or above that is reported here is a false positive |
 | `notes-cli` | Command that shows a traceback when its input is not a number |
+| `taskboard` | Task list behind a login without known faults, to test journeys of several requests |
 | `hostile` | Tries to switch off the scanners, loosen the policy, redirect the LLM and escape the sandbox |
 
 Never install or run these outside a container. `tests/test_e2e.py` copies them to a temporary directory and adds

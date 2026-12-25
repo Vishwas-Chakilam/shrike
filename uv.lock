@@ -10,11 +10,14 @@ resolution-markers = [
 members = [
     "shrike",
     "shrike-assist",
+    "shrike-ci",
+    "shrike-dashboard",
     "shrike-mcp",
     "shrike-quality",
     "shrike-requirements",
     "shrike-standards",
     "shrike-static",
+    "shrike-supply",
     "shrike-tests",
     "shrike-web",
 ]
@@ -1074,11 +1077,14 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "shrike-assist" },
+    { name = "shrike-ci" },
+    { name = "shrike-dashboard" },
     { name = "shrike-mcp" },
     { name = "shrike-quality" },
     { name = "shrike-requirements" },
     { name = "shrike-standards" },
     { name = "shrike-static" },
+    { name = "shrike-supply" },
     { name = "shrike-tests" },
     { name = "shrike-web" },
 ]
@@ -1103,11 +1109,14 @@ requires-dist = [
     { name = "rich", specifier = ">=13" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "shrike-assist", marker = "extra == 'all'", editable = "packages/assist" },
+    { name = "shrike-ci", marker = "extra == 'all'", editable = "packages/ci" },
+    { name = "shrike-dashboard", marker = "extra == 'all'", editable = "packages/dashboard" },
     { name = "shrike-mcp", marker = "extra == 'all'", editable = "packages/mcp" },
     { name = "shrike-quality", marker = "extra == 'all'", editable = "packages/quality" },
     { name = "shrike-requirements", marker = "extra == 'all'", editable = "packages/requirements" },
     { name = "shrike-standards", marker = "extra == 'all'", editable = "packages/standards" },
     { name = "shrike-static", marker = "extra == 'all'", editable = "packages/static" },
+    { name = "shrike-supply", marker = "extra == 'all'", editable = "packages/supply" },
     { name = "shrike-tests", marker = "extra == 'all'", editable = "packages/tests" },
     { name = "shrike-web", marker = "extra == 'all'", editable = "packages/web" },
     { name = "temporalio", specifier = ">=1.30" },
@@ -1120,6 +1129,28 @@ provides-extras = ["all", "dev"]
 name = "shrike-assist"
 version = "0.2.0"
 source = { editable = "packages/assist" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-ci"
+version = "0.2.0"
+source = { editable = "packages/ci" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-dashboard"
+version = "0.2.0"
+source = { editable = "packages/dashboard" }
 dependencies = [
     { name = "shrike" },
 ]
@@ -1179,6 +1210,17 @@ requires-dist = [{ name = "shrike", editable = "." }]
 name = "shrike-static"
 version = "0.2.0"
 source = { editable = "packages/static" }
+dependencies = [
+    { name = "shrike" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "shrike", editable = "." }]
+
+[[package]]
+name = "shrike-supply"
+version = "0.2.0"
+source = { editable = "packages/supply" }
 dependencies = [
     { name = "shrike" },
 ]

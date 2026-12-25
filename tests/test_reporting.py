@@ -13,7 +13,7 @@ import typer
 from PIL import Image
 from pypdf import PdfReader
 
-from shrike.catalog import STEPS
+from shrike.catalog import STEPS, exclusion
 from shrike.config import Config, load
 from shrike.contracts import (
     CaseStatus,
@@ -25,6 +25,7 @@ from shrike.contracts import (
     FindingStatus,
     Located,
     Manifest,
+    ReportSection,
     Requirement,
     RequirementSet,
     Severity,
@@ -38,6 +39,7 @@ from shrike.contracts import (
     fingerprint_of,
 )
 from shrike.orchestration.commands import app
+from shrike.orchestration.runner import coverage_problems
 from shrike.reporting import RenderError, ReportData, build, pdf, render
 from shrike.reporting.export import to_sarif
 from shrike.reporting.text import clean, csv_cell
@@ -246,6 +248,30 @@ def test_deliberate_skips_do_not_make_a_scan_incomplete_but_are_still_listed(mak
     assert any(item.name == "secrets.gitleaks" and item.reason == "Not selected by --only" for item in data.not_run())
 
 
+@pytest.mark.parametrize("scan", [{"stop_after": "static"}, {"types": ["sast"]}, {"only": ["sast"]}])
+def test_a_scan_narrowed_by_the_user_does_not_look_like_a_full_one(make_ctx, scan):
+    config = Config.model_validate({"scan": {"mode": "standard", **scan}})
+    ctx = make_ctx(config=config)
+    for step in STEPS:
+        if step.name != "report" and not exclusion(step, config.scan):
+            finish(ctx, step.name)
+    data = build(ctx.store, ctx.scan_id)
+    assert data.complete and data.limited
+    paths = render(ctx.store, ctx.scan_id, ALL)
+    page, first = Page(read(paths)["html"]).text, PdfReader(paths[-1]).pages[0].extract_text()
+    for text in (page, first):
+        assert "This scan was limited on purpose" in text and "Every step in scope ran" not in text
+    assert json.loads(read(paths)["sarif"])["runs"][0]["properties"]["limited"] == data.limited
+
+
+def test_only_steps_that_examine_the_project_count_as_an_assessment(make_ctx):
+    ctx = make_ctx(config=Config.model_validate({"scan": {"mode": "quick"}}))
+    for step in STEPS:
+        if step.phase in {"discover", "verify"}:
+            finish(ctx, step.name)
+    assert not build(ctx.store, ctx.scan_id).complete
+
+
 def test_a_cancelled_scan_lists_its_unrun_steps_as_incomplete(make_ctx):
     ctx = make_ctx()
     finish(ctx, "sast.builtin")
@@ -335,7 +361,7 @@ def test_statistics_come_from_the_audit_log(full):
 def test_json_round_trips_through_the_published_model(full):
     text = read(render(full.store, full.scan_id, ["json"]))["json"]
     data = ReportData.model_validate_json(text)
-    assert data.schema_version == "2.0"
+    assert data.schema_version == "2.1"
     assert len(data.findings) == 4
     assert text.isascii()
 
@@ -393,6 +419,8 @@ def hostile_scan(ctx, text: str) -> None:
     finish(ctx, "func.existing", StepStatus.FAILED, cases=[case])
     finish(ctx, "perf.load", metrics={text: text, "nested": {text: [text]}}, cases=[case])
     finish(ctx, "dast.zap", StepStatus.ERROR, reason=text, artifacts=[text, f"{text}.png"])
+    ctx.save("sections/sast.semgrep/one", ReportSection(title=text, introduction=text, columns=[text] * 8,
+                                                        rows=[[text] * 8] * 2, note=text))
     ctx.store.request_approval(ctx.scan_id, "d", text, text, text)
     ctx.store.audit(ctx.scan_id, text, "policy.deny", {"tool": text, "reason": text})
     ctx.store.record_llm(ctx.scan_id, text, text, 1, 1, None, False, 1)
@@ -511,6 +539,69 @@ def test_pdf_works_without_system_fonts_and_shows_missing_characters(full, monke
     assert "Caf\u00e9 [U+4F60]" in text
 
 
+def table(title="Extra table", rows=(("Alpha", "One"), ("Beta", "Two")), **changes) -> ReportSection:
+    return ReportSection(title=title, columns=["Name", "Value"], rows=[list(row) for row in rows], **changes)
+
+
+def test_a_step_can_add_sections_to_the_report(full):
+    full.save("sections/infra.trivy/b", table("Second table", ()))
+    full.save("sections/infra.trivy/a", table("First table", introduction="Why it matters", note="A last remark"))
+    paths = render(full.store, full.scan_id, ALL)
+    files = read(paths)
+    page, text = Page(files["html"]), pdf_text(paths[-1])
+    for shown in (page.text, text):
+        assert "17. Additional results" in shown
+        assert shown.index("First table") < shown.index("Why it matters") < shown.index("Alpha")
+        assert shown.index("Alpha") < shown.index("A last remark") < shown.index("Second table")
+        assert "This table is empty" in shown
+    assert ("a", "href", "#s17") in page.attributes
+    saved = json.loads(files["json"])["sections"]
+    assert [(item["step"], item["title"]) for item in saved] == [
+        ("infra.trivy", "First table"), ("infra.trivy", "Second table")]
+    assert saved[0]["rows"] == [["Alpha", "One"], ["Beta", "Two"]]
+
+
+def test_sections_of_a_step_that_did_not_finish_are_left_out(full):
+    for name in ("sca.trivy", "ai.review", "verify", "func.generated"):  # error, skipped, running, not run
+        full.save(f"sections/{name}/a", table())
+    (full.run_dir / "state" / "sections" / "elsewhere").mkdir()
+    full.save("sections/elsewhere/a", table())
+    assert build(full.store, full.scan_id).sections == []
+    page = Page(read(render(full.store, full.scan_id, ["html"]))["html"])
+    assert "Additional results" not in page.text
+
+
+def test_sections_are_limited_and_every_cut_is_stated(full, monkeypatch):
+    monkeypatch.setattr("shrike.reporting.model.MAX_SECTION_BYTES", 20_000)
+    monkeypatch.setattr("shrike.reporting.model.MAX_SECTIONS", 3)
+    full.save("sections/infra.trivy/a", table(rows=[("x", str(number)) for number in range(502)], note="Remark"))
+    full.save("sections/infra.trivy/b", table(rows=[("x" * 30_000, "y")]))
+    full.store.save_text(full.scan_id, "state/sections/infra.trivy/c.json", "{broken")
+    full.save("sections/infra.trivy/d", table())
+    data = build(full.store, full.scan_id)
+    section, = data.sections
+    assert len(section.rows) == 500 and section.note == "2 more rows left out of this report. Remark"
+    limits = " ".join(data.limitations)
+    assert "section b is too large" in limits and "section c is too large or could not be read" in limits
+    assert "1 more section left out" in limits
+
+
+@pytest.mark.parametrize("rows", [[["one"]], [["one", "two"], ["one", "two", "three"]]])
+def test_a_section_with_uneven_rows_is_refused(rows):
+    with pytest.raises(ValueError, match="one cell per column"):
+        table(rows=rows)
+
+
+def test_a_section_with_long_words_and_many_columns_fits_the_page(make_ctx):
+    ctx = make_ctx()
+    finish(ctx, "infra.trivy")
+    ctx.save("sections/infra.trivy/a", ReportSection(
+        title="Wide", columns=[f"Column {number}" for number in range(8)],
+        rows=[["w" * 5000, "", "\n" * 3000, "a b " * 2000, "1", "2", "3", "4"]] * 40))
+    path, = render(ctx.store, ctx.scan_id, ["pdf"])
+    assert "Wide" in pdf_text(path)
+
+
 def test_corrupt_state_is_reported_not_hidden(full):
     (full.run_dir / "state" / "threat_model.json").write_text("{broken")
     data = build(full.store, full.scan_id)
@@ -582,11 +673,11 @@ def test_example_configurations_load(monkeypatch, tmp_path):
     assert not warnings
 
 
-@pytest.mark.parametrize("name", ["README.md", "examples/github-actions.yml"])
+@pytest.mark.parametrize("name", ["README.md", "docs/usage.md", "packages/ci/shrike_ci/pipelines/github.yaml"])
 def test_documented_commands_exist(name):
     group = typer.main.get_command(app)
     text = (ROOT / name).read_text(encoding="utf-8")
-    lines = re.findall(r"^(?:\s*- run: )?\s*(shrike [a-z][^#\n]*(?:\n\s+--[^\n]+)*)", text, re.MULTILINE)
+    lines = re.findall(r"^(?:\s*(?:- )?run: )?\s*(?:uv run )?(shrike [a-z][^#\n]*(?:\n\s+--[^\n]+)*)", text, re.MULTILINE)
     assert lines
     for line in lines:
         command = group
@@ -602,3 +693,25 @@ def test_exported_reports_do_not_link_back_into_the_run_directory(full, tmp_path
     paths = render(full.store, full.scan_id, ["html"], tmp_path / "exported")
     assert paths == [tmp_path / "exported" / "report.html"]
     assert "../evidence/" not in read(paths)["html"]
+
+
+def test_skills_given_to_the_model_are_named(make_ctx):
+    ctx = make_ctx()
+    ctx.store.audit(ctx.scan_id, "security", "llm.skills", {"used": [{"name": "flask-review", "source": "built-in"}]})
+    assert build(ctx.store, ctx.scan_id).statistics.skills == ["flask-review (built-in)"]
+    assert "flask-review (built-in)" in Page(read(render(ctx.store, ctx.scan_id, ["html"]))["html"]).text
+
+
+def test_a_check_added_to_shrike_later_does_not_make_an_old_scan_incomplete(make_ctx):
+    ctx = make_ctx(config=Config.model_validate({"scan": {"mode": "quick"}}))
+    late = "sca.osv"
+    for step in STEPS:
+        if step.name not in {"report", late} and not exclusion(step, ctx.config.scan):
+            finish(ctx, step.name)
+    ctx.store.set_scan_status(ctx.scan_id, "running")
+    assert not build(ctx.store, ctx.scan_id).complete
+    assert late in dict(coverage_problems(ctx.store, ctx.scan_id, ignore="report"))
+    ctx.store.set_scan_status(ctx.scan_id, "completed")
+    data = build(ctx.store, ctx.scan_id)
+    assert data.complete and any(item.name == late and "after the scan" in item.reason for item in data.not_run())
+    assert not coverage_problems(ctx.store, ctx.scan_id)

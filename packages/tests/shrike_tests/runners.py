@@ -328,6 +328,15 @@ def python_dependencies(target: Path, root: str, files: Iterable[str], extra: Se
     return deps
 
 
+def suite_dependencies(target: Path, root: str, files: Iterable[str], runner: str = "") -> Dependencies:
+    """The packages of a Python project and its test runner. The test and command-line steps both use this list, so that
+    one approved install serves both. The coverage tool is added only when something is installed anyway."""
+    extra = ["pytest"] if runner == "pytest" else []
+    files = list(files)
+    deps = python_dependencies(target, root, files, extra)
+    return python_dependencies(target, root, files, [*extra, "coverage"]) if deps.needed else deps
+
+
 def is_package(target: Path, root: str) -> bool:
     data = read_toml(target, join(root, "pyproject.toml"))
     return bool(data.get("project") or data.get("build-system") or has_file(target, join(root, "setup.py")))
@@ -496,8 +505,12 @@ def _last_line(text: str) -> str:
 def execute(ctx: StepContext, agent: str, name: str, ecosystem: str, root: str, command: Sequence[str],
             purpose: str, *, deps: Path | None = None, output: Path | None = None, support: Path | None = None,
             env: dict[str, str] | None = None, timeout_s: int = 1200, project: bool = False,
-            image: str = "") -> ToolOutcome:
-    """Run project code on a private copy of the source, with no network. `name` must be unique per agent."""
+            image: str = "", network: str = "none", memory: str | None = None,
+            shm_size: str | None = None) -> ToolOutcome:
+    """Run project code on a private copy of the source, without internet access. `name` must be unique per agent.
+
+    `network` is none, or app to reach the sandboxed application and nothing else.
+    """
     sandbox = Sandbox(ctx.gateway, agent)
     sandbox.ensure_image(image or IMAGES[ecosystem])
     mounts = [(real(ctx.target), "/src", True)]
@@ -506,13 +519,13 @@ def execute(ctx: StepContext, agent: str, name: str, ecosystem: str, root: str, 
             mounts.append((folder, place, readonly))
     return sandbox.run(f"{agent}-{name}", image or IMAGES[ecosystem],
                        ["-c", RUN, "shrike", root, "yes" if project else "no", *command], purpose, entrypoint="sh",
-                       network="none", mounts=mounts, env=environment(env, path=not image), user=container_user(),
-                       timeout_s=timeout_s)
+                       network=network, mounts=mounts, env=environment(env, path=not image), user=container_user(),
+                       timeout_s=timeout_s, memory=memory, shm_size=shm_size)
 
 
-def python_path(root: str) -> str:
-    base = WORK if root == "." else f"{WORK}/{root}"
-    return f"/shrike:{base}/src:{base}"
+def python_path(*roots: str) -> str:
+    folders = [WORK if root == "." else f"{WORK}/{root}" for root in dict.fromkeys(roots)]
+    return ":".join(["/shrike", *(place for base in folders for place in (f"{base}/src", base))])
 
 
 # --- test suites -----------------------------------------------------------------------------------
@@ -521,11 +534,16 @@ def python_path(root: str) -> str:
 @dataclass
 class Suite:
     ecosystem: str
-    runner: str  # pytest, unittest, node:test, jest, vitest, mocha, npm, or a key of TOOLCHAINS
+    runner: str  # pytest, unittest, django, node:test, jest, vitest, mocha, npm, playwright, or a key of TOOLCHAINS
     root: str
     files: list[str]
     script: bool = False  # the package has its own `npm test`
     ignore: list[str] = field(default_factory=list)  # nested projects that are run separately
+    base: str = ""  # the folder that declares the dependencies, if that is not `root`
+
+    @property
+    def home(self) -> str:
+        return self.base or self.root
 
     @property
     def slug(self) -> str:
@@ -542,8 +560,24 @@ UNITTEST_STYLE = re.compile(r"\bunittest\b|TestCase\b")
 NODE_TEST_FILE = re.compile(r"(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:^|/)(?:test|tests|__tests__)/.*\.[cm]?[jt]sx?)$")
 
 
-def python_suites(target: Path, files: list[str]) -> tuple[list[Suite], list[str]]:
+PLAYWRIGHT_TEST = re.compile(r"[\"']@playwright/(?:test|experimental-ct-[\w-]+)[\"']")
+CYPRESS_FILES = (".config.js", ".config.ts", ".config.mjs", ".config.cjs", ".json")
+
+
+def nearest(path: str, roots: Iterable[str]) -> str | None:
+    """The closest of `roots` that contains this file."""
+    known, folder = set(roots), parent(path)
+    while folder not in known:
+        if folder == ".":
+            return None
+        folder = parent(folder)
+    return folder
+
+
+def python_suites(target: Path, files: list[str]) -> list[Suite]:
     roots = {parent(path) for path in files if PurePosixPath(path).name in PYTHON_ROOTS} | {"."}
+    managed = {parent(path) for path in files if PurePosixPath(path).name == "manage.py"
+               and "django" in read_text(target, path)}
     grouped: dict[str, list[str]] = {}
     styles: dict[str, str] = {}
     for path in files:
@@ -559,17 +593,25 @@ def python_suites(target: Path, files: list[str]) -> tuple[list[Suite], list[str
         grouped.setdefault(root, []).append(path)
         if style == "pytest":
             styles[root] = style
-    suites, gaps = [], []
+    suites = []
+    projects: dict[str, list[str]] = {}  # Django projects, by the folder of manage.py
     for root, paths in sorted(grouped.items()):
-        if has_file(target, join(root, "manage.py")) and root not in styles:
-            gaps.append(f"Django tests in {root} were not run: the manage.py test runner is not supported")
-            continue
         config = read_toml(target, join(root, "pyproject.toml"))
         uses_pytest = root in styles or "pytest" in table(config.get("tool")) or any(
             has_file(target, join(root, name)) for name in ("pytest.ini", "conftest.py", "tests/conftest.py"))
         nested = [other for other in grouped if other != root and (root == "." or other.startswith(f"{root}/"))]
-        suites.append(Suite("python", "pytest" if uses_pytest else "unittest", root, paths, ignore=sorted(nested)))
-    return suites, gaps
+        # Without its plugin, pytest cannot set up Django, so such tests need manage.py even if pytest is configured.
+        if root not in styles and any(nearest(path, managed) for path in paths) and not (
+                uses_pytest and "pytest-django" in python_dependencies(target, root, files).names):
+            rest: list[str] = []
+            for path in paths:
+                folder = nearest(path, managed)
+                (rest if folder is None else projects.setdefault(folder, [])).append(path)
+            paths = rest
+        if paths:
+            suites.append(Suite("python", "pytest" if uses_pytest else "unittest", root, paths, ignore=sorted(nested)))
+    return suites + [Suite("python", "django", folder, items, base=nearest(join(folder, "manage.py"), roots) or ".")
+                     for folder, items in sorted(projects.items())]
 
 
 def node_suites(target: Path, files: list[str]) -> tuple[list[Suite], list[str]]:
@@ -583,6 +625,8 @@ def node_suites(target: Path, files: list[str]) -> tuple[list[Suite], list[str]]
         root = parent(path)
         while root not in owned and root != ".":
             root = parent(root)
+        if PLAYWRIGHT_TEST.search(read_text(target, path)):
+            continue  # see playwright_suites.py
         if root in owned:
             owned[root].append(path)
         elif "node:test" in read_text(target, path):
@@ -595,13 +639,13 @@ def node_suites(target: Path, files: list[str]) -> tuple[list[Suite], list[str]]
         script = script if isinstance(script, str) and "no test specified" not in script else ""
         declared = {*table(data.get("dependencies")), *table(data.get("devDependencies"))}
         builtin = any("node:test" in read_text(target, path) for path in owned[root])
-        browser = re.search(r"\b(playwright|cypress)\b", script)
-        if browser:
-            gaps.append(f"{join(root, 'package.json')}: {browser.group()} suites need browsers and were not run")
-            continue
+        if re.search(r"\bcypress\b", script) or any(has_file(target, join(root, f"cypress{end}")) for end in CYPRESS_FILES):
+            gaps.append(f"{root}: the Cypress suite was not run, because Cypress is not supported")
         runner = next((name for name, pattern in (
             ("vitest", r"\bvitest\b"), ("jest", r"\bjest\b|react-scripts test"), ("mocha", r"\bmocha\b"),
             ("node:test", r"\bnode\b.*--test\b")) if re.search(pattern, script)), "")
+        if re.search(r"\b(?:playwright|cypress)\b", script):
+            script = ""  # it starts a browser suite too, so any other runner is started on its own
         if not runner and builtin:
             runner = "node:test"
         if not runner and not script and owned[root]:
@@ -628,28 +672,10 @@ def pytest_collection_modifyitems(items):
                 item.user_properties.append(("shrike_category", marker.name.lower()))
 '''
 # unittest has no machine-readable output, so this writes the same JUnit shape pytest does.
-UNITTEST_DRIVER = '''\
-import inspect, os, sys, time, traceback, unittest
+RESULT_MODULE = '''\
+import inspect, os, time, traceback, unittest
 import xml.etree.ElementTree as ET
 
-suite, loader, broken = unittest.TestSuite(), unittest.TestLoader(), []
-for path in sys.argv[2:]:
-    folder, module = os.path.dirname(os.path.abspath(path)), os.path.splitext(os.path.basename(path))[0]
-    while os.path.isfile(os.path.join(folder, "__init__.py")):
-        folder, module = os.path.dirname(folder), os.path.basename(folder) + "." + module
-    if folder not in sys.path:
-        sys.path.insert(0, folder)
-    try:
-        __import__(module)
-        loaded = sys.modules[module]
-        if os.path.realpath(loaded.__file__) != os.path.realpath(path):
-            raise ImportError("another module named " + module + " was loaded instead")
-        suite.addTests(loader.loadTestsFromModule(loaded))
-    except unittest.SkipTest:
-        pass
-    except BaseException:
-        broken.append((path, traceback.format_exc()))
-broken += [("load_tests", text) for text in loader.errors]
 report = ET.Element("testsuite")
 
 
@@ -668,6 +694,8 @@ class Result(unittest.TextTestResult):
             case.set("line", str(inspect.getsourcelines(method)[1] - 1))
         except (AttributeError, TypeError, OSError, ValueError):
             pass
+        if type(test).__name__ == "_FailedTest":  # how unittest reports a module that cannot be imported
+            message = "collection failure"
         if tag:
             detail = ET.SubElement(case, tag, message=clean(message))
             detail.text = clean(text)
@@ -711,18 +739,78 @@ def clean(text):
                    or c > "\\uffff")
 
 
+def save(path):
+    ET.ElementTree(report).write(path, encoding="utf-8", xml_declaration=True)
+'''
+UNITTEST_DRIVER = '''\
+import os, sys, traceback, unittest
+import xml.etree.ElementTree as ET
+from shrike_result import Result, clean, report, save
+
+suite, loader, broken = unittest.TestSuite(), unittest.TestLoader(), []
+for path in sys.argv[2:]:
+    folder, module = os.path.dirname(os.path.abspath(path)), os.path.splitext(os.path.basename(path))[0]
+    while os.path.isfile(os.path.join(folder, "__init__.py")):
+        folder, module = os.path.dirname(folder), os.path.basename(folder) + "." + module
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    try:
+        __import__(module)
+        loaded = sys.modules[module]
+        if os.path.realpath(loaded.__file__) != os.path.realpath(path):
+            raise ImportError("another module named " + module + " was loaded instead")
+        suite.addTests(loader.loadTestsFromModule(loaded))
+    except unittest.SkipTest:
+        pass
+    except BaseException:
+        broken.append((path, traceback.format_exc()))
+broken += [("load_tests", text) for text in loader.errors]
 for path, text in broken:
     case = ET.SubElement(report, "testcase", name=path, classname="")
     ET.SubElement(case, "error", message="collection failure").text = clean(text)
 outcome = unittest.TextTestRunner(resultclass=Result, verbosity=2).run(suite)
-ET.ElementTree(report).write(sys.argv[1], encoding="utf-8", xml_declaration=True)
+save(sys.argv[1])
 sys.exit(0 if outcome.wasSuccessful() and not broken else 1)
+'''
+# For projects without their own coverage.py settings: count every Python file outside the tests.
+COVERAGE_SETTINGS = """[run]
+source = .
+omit =
+    */tests/*
+    */test/*
+    */test_*.py
+    */*_test.py
+    */tests.py
+    */conftest.py
+    */setup.py
+[report]
+include_namespace_packages = true
+"""
+# Given to `manage.py test --testrunner`. It adds the report to whichever runner the project has chosen.
+DJANGO_RUNNER = '''\
+from django.conf import settings
+from django.test.utils import get_runner
+from shrike_result import Result, save
+
+
+class Runner(get_runner(settings)):
+    def get_resultclass(self):
+        return Result
+
+    def run_suite(self, suite, **kwargs):
+        try:
+            return super().run_suite(suite, **kwargs)
+        finally:
+            save("/out/junit.xml")
 '''
 
 
 def support_dir(ctx: StepContext) -> Path:
     ctx.store.save_text(ctx.scan_id, "support/shrike_pytest.py", PYTEST_PLUGIN)
+    ctx.store.save_text(ctx.scan_id, "support/shrike_result.py", RESULT_MODULE)
     ctx.store.save_text(ctx.scan_id, "support/shrike_unittest.py", UNITTEST_DRIVER)
+    ctx.store.save_text(ctx.scan_id, "support/coverage.ini", COVERAGE_SETTINGS)
+    ctx.store.save_text(ctx.scan_id, "support/shrike_django.py", DJANGO_RUNNER)
     return real(ctx.run_dir) / "support"
 
 
@@ -741,6 +829,9 @@ def command_for(suite: Suite) -> tuple[list[str], dict[str, str], str]:
     if suite.runner == "unittest":
         return (["python", "/shrike/shrike_unittest.py", "/out/junit.xml", *files],
                 {"PYTHONPATH": python_path(suite.root)}, "junit.xml")
+    if suite.runner == "django":
+        return (["python", "manage.py", "test", "--noinput", "--testrunner", "shrike_django.Runner"],
+                {"PYTHONPATH": python_path(suite.root, suite.home)}, "junit.xml")
     if suite.runner == "node:test":
         # Set through the environment because options placed after the file names would be ignored.
         options = ("--test-reporter=junit --test-reporter-destination=/out/junit.xml "
@@ -899,7 +990,12 @@ def parse_jest(text: str) -> list[TestReport]:
 NO_NETWORK = re.compile(r"ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|ConnectionRefusedError|ConnectionError\b|"
                         r"ConnectError\b|gaierror|Name or service not known|name resolution|Network is unreachable|"
                         r"Connection refused|could not translate host name|no such host|UnknownHostException|"
-                        r"ConnectException|network is unreachable", re.IGNORECASE)
+                        r"ConnectException|network is unreachable|failed to resolve host|Can't connect to .{0,20}server|"
+                        r"Unknown \w+ server host|ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|"
+                        r"ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE", re.IGNORECASE)
+# A test that starts its own browser, which the plain Python and Node images do not have.
+NO_BROWSER = re.compile(r"Executable doesn't exist at|Unable to obtain driver|cannot find Chrome binary|"
+                        r"Could not find Chrome")
 NAMED_SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|api_?key|private_?key|access_?key)\w{0,40}[\"']?"
                           r"\s{0,4}[:=]\s{0,4}[\"']([^\"'\\\s]{6,200})[\"']")
 

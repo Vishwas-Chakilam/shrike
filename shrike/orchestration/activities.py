@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+import traceback
 from concurrent.futures import Future
 from typing import Literal
 
@@ -25,6 +26,7 @@ from shrike.orchestration.runner import (
     planned_order,
     saved_config,
 )
+from shrike.redaction import redact
 from shrike.store import Store
 
 GRACE_S = 60  # how long a stopped step may take to kill its tools and remove its containers
@@ -48,9 +50,20 @@ def _in_thread(run: StepRun) -> asyncio.Future[StepOutcome]:
     return result
 
 
+def _crash_file(name: str) -> str:
+    return f"logs/{name}.crash.txt"
+
+
 class Activities:
     def __init__(self, store: Store) -> None:
         self.store = store
+
+    def _save_crash(self, scan_id: str, name: str, error: Exception) -> None:
+        """Keep the last attempt's traceback on this computer. Temporal only ever learns the error's type."""
+        try:
+            self.store.save_text(scan_id, _crash_file(name), redact("".join(traceback.format_exception(error))))
+        except Exception:  # noqa: BLE001, S110 - the disk may be the problem, and the first error matters more
+            pass
 
     @activity.defn(name="run_step")
     async def run_step(self, scan_id: str, name: str) -> StepOutcome:
@@ -61,6 +74,7 @@ class Activities:
         except Interrupted:
             raise ApplicationError("The worker stopped before the step finished", type="Interrupted") from None
         except Exception as error:  # noqa: BLE001 - steps never raise, so this is Shrike's own storage
+            self._save_crash(scan_id, name, error)
             # Only the type: messages and traces could carry project data into Temporal's history.
             raise ApplicationError(f"Could not run the step: {type(error).__name__}", type="Infrastructure") from None
         if run.why == CANCELLED and activity.is_cancelled():
@@ -98,8 +112,10 @@ class Activities:
     async def record_failure(self, scan_id: str, name: str) -> StepOutcome:
         """The step kept crashing or losing its worker until Temporal gave up."""
         run = StepRun(self.store, scan_id, name)
-        return run.abandon(StepResult(status=StepStatus.ERROR, summary=f"{run.spec.title} failed",
-                                      reason="Shrike could not run this step after several attempts"))
+        reason = "Shrike could not run this step after several attempts"
+        if (self.store.run_dir(scan_id) / _crash_file(name)).is_file():
+            reason += f". The error is in runs/{scan_id}/{_crash_file(name)} in Shrike's home folder"
+        return run.abandon(StepResult(status=StepStatus.ERROR, summary=f"{run.spec.title} failed", reason=reason))
 
     @activity.defn(name="order_steps")
     async def order_steps(self, scan_id: str, names: list[str]) -> list[str]:

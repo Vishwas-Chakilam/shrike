@@ -1,0 +1,60 @@
+# Runs Shrike on every pull request. Written by `shrike ci init`.
+#
+# Fill in before the first run:
+#   SHRIKE_WHEELS  a directory on the runner with a Shrike release: its wheels, requirements.txt and SHA256SUMS.
+#                  Shrike is private and on no package index. Never install the name "shrike" from an index.
+#   runs-on        a self-hosted Linux runner with Python 3.12, the Temporal CLI and the scanners that `shrike doctor`
+#                  lists. GitHub's own runners do not have them. Give each machine one job at a time.
+# Do not run self-hosted runners for pull requests from people you do not trust.
+name: Shrike
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  assess:
+    runs-on: [self-hosted, shrike]
+    timeout-minutes: 60
+    env:
+      SHRIKE_WHEELS: ""
+    steps:
+      # Before the checkout, and with -I, so that no file of the pull request can take part in the installation.
+      - name: Install Shrike
+        run: |
+          if [ ! -f "$SHRIKE_WHEELS/SHA256SUMS" ]; then
+            echo "Set SHRIKE_WHEELS in this file to a directory with a Shrike release" >&2
+            exit 1
+          fi
+          cd "$SHRIKE_WHEELS"
+          sha256sum --check SHA256SUMS
+          python3 -I -m venv "$RUNNER_TEMP/shrike-venv"
+          "$RUNNER_TEMP/shrike-venv/bin/python" -I -m pip install --require-hashes -r requirements.txt
+          "$RUNNER_TEMP/shrike-venv/bin/python" -I -m pip install --no-index --no-deps ./shrike*.whl
+          echo "$RUNNER_TEMP/shrike-venv/bin" >> "$GITHUB_PATH"
+          echo "SHRIKE_HOME=$RUNNER_TEMP/shrike-home" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: @DEPTH@
+      - run: shrike doctor
+      # Exit code 0 passes. 1 means incomplete, 2 a finding of high severity or above, 3 a scan that was narrowed.
+      - name: Scan
+        id: scan
+        run: |
+          # The last word on what is checked, so a pull request cannot switch checks off in its own shrike.yaml.
+          echo 'scan: {security: true, functional: true, ui: true, nonfunctional: true, offline: false, only: [], types: [], stop_after: null}' \
+            > "$RUNNER_TEMP/shrike-ci.yaml"
+@NOTE@
+          shrike scan . --mode @MODE@ --non-interactive --fail-on high --config "$RUNNER_TEMP/shrike-ci.yaml" \
+            --format html --format json --format sarif --output "$RUNNER_TEMP/shrike-report"
+      - name: Summary
+        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
+        run: shrike ci summary --output "$GITHUB_STEP_SUMMARY"
+      # The report quotes your code. Everyone who can read the repository can download it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
+        with:
+          name: shrike-report
+          path: ${{ runner.temp }}/shrike-report
+      - name: Stop the local Temporal server
+        if: ${{ always() }}
+        run: if [ -f "$RUNNER_TEMP/shrike-home/temporal.pid" ]; then kill "$(cat "$RUNNER_TEMP/shrike-home/temporal.pid")" || true; fi

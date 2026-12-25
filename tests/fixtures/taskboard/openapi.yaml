@@ -1,0 +1,82 @@
+openapi: 3.0.3
+info: {title: Taskboard, version: "1.0"}
+servers: [{url: /}]
+security: [{session: []}]
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: session}
+  schemas:
+    Task:
+      type: object
+      required: [id, title, effort]
+      properties: {id: {type: integer}, title: {type: string}, effort: {type: integer}}
+    NewTask:
+      type: object
+      required: [title, effort]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 80}
+        effort: {type: integer, minimum: 1, maximum: 100}
+    TaskChange:
+      type: object
+      properties:
+        title: {type: string, minLength: 1, maxLength: 80}
+        effort: {type: integer, minimum: 1, maximum: 100}
+    Error:
+      type: object
+      required: [error]
+      properties: {error: {type: string}}
+  parameters:
+    Task: {name: task_id, in: path, required: true, schema: {type: integer}}
+  responses:
+    Problem:
+      description: The request was refused
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Task:
+      description: The task
+      content: {application/json: {schema: {$ref: "#/components/schemas/Task"}}}
+paths:
+  /login:
+    get: {summary: Sign-in form, security: [], responses: {"200": {description: A page}}}
+  /logout:
+    post: {summary: Sign out, responses: {"303": {description: Signed out}}}
+  /api/tasks:
+    get:
+      summary: All tasks
+      responses:
+        "200":
+          description: Tasks
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Task"}}}}
+        "401": {$ref: "#/components/responses/Problem"}
+    post:
+      summary: Add a task
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewTask"}}}
+      responses:
+        "201": {$ref: "#/components/responses/Task"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+  /api/tasks/{task_id}:
+    parameters: [{$ref: "#/components/parameters/Task"}]
+    get:
+      summary: One task
+      responses:
+        "200": {$ref: "#/components/responses/Task"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+    patch:
+      summary: Change a task
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/TaskChange"}}}
+      responses:
+        "200": {$ref: "#/components/responses/Task"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+    delete:
+      summary: Remove a task
+      responses:
+        "204": {description: Removed}
+        "401": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}

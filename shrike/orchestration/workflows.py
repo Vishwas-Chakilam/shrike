@@ -114,7 +114,9 @@ class PhaseWorkflow(StepLoop):
 
     @workflow.run
     async def run(self, job: PhaseInput) -> bool:
-        await self._run_steps(job.scan_id, job.steps, job.limit)
+        alone = [name for name in job.steps if name in catalog.BY_NAME and catalog.BY_NAME[name].alone]
+        await self._run_steps(job.scan_id, [name for name in job.steps if name not in alone], job.limit)
+        await self._run_steps(job.scan_id, alone)
         return self.stopped
 
     async def _report(self, name: str, status: str) -> None:

@@ -28,4 +28,9 @@ STEPS: tuple[StepSpec, ...] = (
              section="ui",
              needs_app=True, unsuitable=without_server,
              types=frozenset({"web", "accessibility", "functional"})),
+    # Last, so that a defect that an earlier step has reported is not reported twice.
+    StepSpec("access.control", "api", "dynamic", "shrike_web.access_control", "Access rules between accounts", modes=FULL,
+             section="security",
+             needs_app=True, unsuitable=without_server,
+             types=frozenset({"api", "web", "functional"})),
 )

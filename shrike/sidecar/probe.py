@@ -716,6 +716,11 @@ def find_spec(client: Client) -> tuple[dict[str, Any] | None, str]:
     return None, ""
 
 
+def _secured(rules: Any) -> bool:
+    """An empty rule among the alternatives means that signing in is optional."""
+    return isinstance(rules, list) and bool(rules) and {} not in rules
+
+
 def operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten OpenAPI 2 and 3 into method, path, parameters, JSON body schema and responses."""
     prefix = str(spec.get("basePath") or "")
@@ -739,7 +744,7 @@ def operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
                           "body": schema, "body_required": bool(body.get("required")) or bool(
                               deref(schema, spec).get("required")),
                           "responses": operation.get("responses") or {},
-                          "secured": bool(operation.get("security", spec.get("security")))})
+                          "secured": _secured(operation.get("security", spec.get("security")))})
     return found
 
 
@@ -932,28 +937,374 @@ def _check_write(client: Client, operation: dict[str, Any], root: dict[str, Any]
         cases.rejects(method, path, f"{method} {path} with the wrong type for {name}", "negative", reply, "failed")
 
 
+# --- access rules --------------------------------------------------------------------------------
+
+# Records whose creation would make another login or key are left alone.
+ACCOUNTS = re.compile(r"(?i)user|account|member|register|sign-?_?(up|in)|log-?_?in|session|token|auth|password|key")
+HASHED = re.compile(r"^(?:\$(?:2[abxy]?|argon2(?:id|i|d)|scrypt|pbkdf2[\w-]{0,20}|[156y])\$|pbkdf2[:_]|scrypt:|argon2|bcrypt)"
+                    r"|^\{S?SHA\d{0,3}\}|^[0-9a-fA-F]{32,128}$")
+STRONG_HASH = re.compile(r"^(?:\$(?:2[abxy]?|argon2(?:id|i|d)|scrypt|pbkdf2[\w-]{0,20})\$|pbkdf2[:_]|scrypt:).{12}")
+PASSWORD_FIELDS = {"password", "passwd", "pwd", "passwordhash", "hashedpassword", "passhash", "pwhash", "passworddigest",
+                   "encryptedpassword", "passwordsalt"}
+SECRET_FIELDS = {"secret", "clientsecret", "secretkey", "apikey", "apisecret", "privatekey", "accesstoken", "refreshtoken",
+                 "resettoken", "sessiontoken", "totpsecret", "otpsecret", "mfasecret", "twofactorsecret"}
+RATE_HEADERS = re.compile(r"^(?:x-)?rate-?limit(?:-|$)|^retry-after$")
+SCHEMA_QUERY = ("{__schema{queryType{name} types{name kind fields{name args{defaultValue type{kind}} "
+                "type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}}}}")
+
+
+def template(path: str) -> str:
+    """The same for every spelling of a path's parameters."""
+    return fill(path.partition("?")[0], "{}").rstrip("/") or "/"
+
+
+def parse(reply: dict[str, Any]) -> Any:
+    try:
+        return json.loads(reply["text"])
+    except (ValueError, RecursionError):
+        return None
+
+
+def secret_fields(value: Any, where: str = "", listed: bool = False, depth: int = 0) -> dict[str, str]:
+    """Paths of fields that hold a password, a hash of one or a key. The values never leave this function."""
+    found: dict[str, str] = {}
+    if depth > 6:
+        return found
+    if isinstance(value, list):
+        for item in value[:50]:
+            found |= secret_fields(item, f"{where}[]", True, depth + 1)
+    elif isinstance(value, dict):
+        for key, item in list(value.items())[:200]:
+            place, name = f"{where}.{str(key)[:60]}".lstrip("."), re.sub(r"[^a-z0-9]", "", str(key).lower())
+            if not isinstance(item, str):
+                found |= secret_fields(item, place, listed, depth + 1)
+            elif STRONG_HASH.search(item) or (name in PASSWORD_FIELDS and HASHED.search(item)):
+                found[place] = "password hash"
+            # Labels, hints and masked values have spaces, no digit, or nothing but stars.
+            elif re.search(r"\s|://|\*{3}|\.{3}|(?i:redacted|masked)", item) or not re.search(r"\d", item):
+                continue
+            elif name in PASSWORD_FIELDS and len(item) >= 6:
+                found[place] = "password"
+            elif listed and name in SECRET_FIELDS and len(item) >= 12:  # one's own key, outside a list, can be intended
+                found[place] = "secret"
+    return found
+
+
+def _parameter(path: str) -> str:
+    return re.sub(r"[{}]|:.*", "", path.rpartition("/")[2])
+
+
+def find_id(reply: dict[str, Any], parameter: str, collection: str) -> str:
+    """The identifier the application gave to a record it has just created."""
+    data = parse(reply)
+    parts = [data, *(data.values() if isinstance(data, dict) else [])]
+    for name in (parameter, "id", "uuid", "_id"):
+        for part in parts:
+            value = part.get(name) if isinstance(part, dict) else None
+            if isinstance(value, (int, str)) and not isinstance(value, bool) and re.fullmatch(r"[\w.-]{1,100}", str(value)):
+                return str(value)
+    path = urlsplit(reply["headers"].get("location", "")).path.rstrip("/")
+    parent, _, last = path.rpartition("/")
+    return last if parent.endswith(collection.rstrip("/")) and re.fullmatch(r"[\w.-]{1,100}", last) else ""
+
+
+def lists_id(value: Any, parameter: str, identifier: str, depth: int = 0) -> bool:
+    """Whether a list in a JSON value has an item with this identifier. Page numbers and totals are not identifiers."""
+    if depth > 6 or not isinstance(value, (dict, list)):
+        return False
+    if isinstance(value, list) and any(
+            str(item.get(name)) == identifier if isinstance(item, dict) else str(item) == identifier
+            for item in value for name in (parameter, "id", "uuid", "_id")):
+        return True
+    return any(lists_id(item, parameter, identifier, depth + 1)
+               for item in (value.values() if isinstance(value, dict) else value))
+
+
+class Access:
+    """Ordinary requests signed out and as each account, compared."""
+
+    def __init__(self, anonymous: Client, users: list[Client], root: dict[str, Any]) -> None:
+        self.anonymous, self.users, self.root = anonymous, users, root
+        self.home, self.missing = anonymous.request("GET", "/"), anonymous.request("GET", MISSING)
+        self.secrets: dict[tuple[str, str], dict[str, Any]] = {}
+        self.rates: set[str] = set()
+        self.api = 0
+
+    def get(self, client: Client, path: str, name: str) -> dict[str, Any]:
+        """`name` is the path as the project writes it, which stays the same from scan to scan."""
+        reply = client.request("GET", path, {"Accept": "application/json, */*;q=0.5"})
+        onward = client.local(reply["headers"].get("location", ""), path) if 300 <= reply["status"] < 400 else None
+        if onward and onward != path and onward.rstrip("/") == path.rstrip("/"):  # only a missing or extra slash
+            reply = client.request("GET", onward)
+        self.look(client, reply, name)
+        return reply
+
+    def look(self, client: Client, reply: dict[str, Any], name: str) -> None:
+        self.rates |= {name for name in reply["headers"] if RATE_HEADERS.search(name)}
+        if "json" not in reply["headers"].get("content-type", "") or not 200 <= reply["status"] < 300:
+            return
+        self.api += 1
+        data = parse(reply)
+        if isinstance(data, dict) and {"openapi", "swagger"} & set(data):  # examples in a description are no leak
+            return
+        who = "signed out" if client is self.anonymous else f"account {'AB'[self.users.index(client)]}"
+        for place, kind in secret_fields(data).items():
+            seen = self.secrets.setdefault((name, place), {
+                "path": name, "field": place, "kind": kind, "who": [], "exchange": exchange(reply)})
+            if who not in seen["who"]:
+                seen["who"].append(who)
+
+    def verdict(self, reply: dict[str, Any], path: str) -> str:
+        """answers, refused, or why neither can be said."""
+        code = reply["status"]
+        if code in {401, 403} or (0 < code < 400 and asks_password(reply["text"]) and path != "/"):
+            return "refused"
+        if 300 <= code < 400:
+            return "refused" if re.search(r"(?i)log-?_?in|sign-?_?in|\bo?auth2?\b|\bsso\b", reply["headers"].get("location", "")) \
+                else f"redirects ({code})"
+        if not 200 <= code < 300:
+            return f"unclear ({code or 'no response'})"
+        # A single-page application answers every address with the same page.
+        shell = path != "/" and "json" not in reply["headers"].get("content-type", "") and (
+            reply["text"] in {self.home["text"], self.missing["text"]} - {""})
+        return "unclear (same page as elsewhere)" if shell else "answers"
+
+    def row(self, operation: dict[str, Any], url: str) -> dict[str, Any]:
+        replies = [self.get(client, url, operation["path"]) for client in [self.anonymous, *self.users]]
+        return {"path": operation["path"], "url": url, "needs": operation["needs"], "exchange": exchange(replies[0]),
+                "seen": [self.verdict(reply, url) for reply in replies]}
+
+    def create(self, operation: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+        """Let account A add one record with the documented fields."""
+        client, schema = self.users[0], deref(operation["body"], self.root)
+        body = sample(schema, self.root)
+        if body == {}:  # nothing is required, so fill in what is described
+            body = sample(schema | {"required": list(schema.get("properties") or {})}, self.root)
+        origin = f"{client.scheme}://{client.host}"
+        reply = client.request("POST", build_url(operation, self.root), {
+            "Content-Type": "application/json", "Origin": origin, "Referer": f"{origin}/"}, json.dumps(body).encode())
+        found = find_id(reply, _parameter(item["path"]), operation["path"]) if 200 <= reply["status"] < 400 else ""
+        problem = "" if found else f"creating a record as account A was answered with {reply['status'] or 'no response'}" + (
+            "" if not 200 <= reply["status"] < 400 else " but without an identifier")
+        return {"collection": operation["path"], "item": item["path"], "id": found, "problem": problem,
+                "created": exchange(reply), "list": None, "needs": item["needs"]}
+
+    def compare(self, record: dict[str, Any], proven: bool) -> dict[str, Any]:
+        """Whether B can read the record. `proven`: B demonstrably has a working session."""
+        url = record["item"].rpartition("/")[0] + "/" + quote(record["id"], safe="")
+        mine, other, outsider = (self.get(client, url, record["item"]) for client in [*self.users, self.anonymous])
+
+        parameter = _parameter(record["item"])
+
+        def shown(reply: dict[str, Any]) -> bool:
+            return 200 <= reply["status"] < 300 and find_id(reply, parameter, record["collection"]) == record["id"]
+
+        def listed(client: Client) -> bool | None:
+            reply = self.get(client, record["list"], record["collection"]) if record["list"] else {"status": 0}
+            data = parse(reply) if 200 <= reply["status"] < 300 else None
+            return None if data is None else lists_id(data, parameter, record["id"])  # a refused list says nothing
+
+        lists = [listed(client) for client in self.users]
+        result = {"url": url, "in_lists": lists, "outcome": "untested", "detail": ""}
+        if not shown(mine):
+            result["detail"] = f"account A cannot read its own record back ({mine['status'] or 'no response'})"
+        elif shown(outsider):
+            result |= {"outcome": "public", "detail": "the record can be read without signing in"}
+        elif shown(other):
+            size = 0 if any(secret_fields(parse(reply)) for reply in (mine, other)) else 600
+            result |= {"outcome": "read", "detail": f"account B was answered with {other['status']} and the record",
+                       "exchange": f"Account A creates a record\n\n{record['created']}\n\n----------\n\nAccount A reads it\n\n"
+                       f"{exchange(mine, size)}\n\n----------\n\nAccount B reads the same record\n\n{exchange(other, size)}"}
+        elif not proven:
+            result["detail"] = "no page shows that account B is really signed in"
+        elif other["status"] == 404 or self.verdict(other, url) == "refused":
+            result |= {"outcome": "refused", "detail": f"account B was answered with {other['status']}"}
+        else:
+            result["detail"] = f"account B was answered with {other['status'] or 'no response'}, without the record"
+        return result
+
+
+def _reads(root: dict[str, Any] | None, endpoints: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """GET operations with who says that they need a sign-in, and POST operations with a documented body."""
+    described = operations(root) if root else []
+    reads = {template(item["path"]): item | {"needs": ["OpenAPI description"] if item["secured"] else []}
+             for item in described if item["method"] == "GET"}
+    for item in endpoints:
+        if item["method"] not in {"GET", "ANY", "*"}:
+            continue
+        known = reads.setdefault(template(item["path"]), {
+            "method": "GET", "path": item["path"], "parameters": [], "body": None, "responses": {}, "needs": []})
+        if item["auth"] and "source code" not in known["needs"]:
+            known["needs"].append("source code")
+    return list(reads.values()), [item for item in described if item["method"] == "POST" and item["body"]]
+
+
+def _address(operation: dict[str, Any], root: dict[str, Any], records: list[dict[str, Any]]) -> str:
+    """The address to ask for, or "" when it needs an identifier that nobody gave."""
+    path = operation["path"]
+    for record in records:
+        if record["id"] and (path == record["item"] or path.startswith(record["item"] + "/")):
+            path = record["item"].rpartition("/")[0] + "/" + quote(record["id"], safe="") + path[len(record["item"]):]
+    for parameter in operation["parameters"]:
+        schema = deref(parameter.get("schema"), root)
+        if parameter.get("in") == "path" and ("example" in parameter or {"example", "default", "enum"} & set(schema)):
+            value = parameter.get("example", sample(schema, root))
+            path = path.replace(f"{{{parameter.get('name')}}}", quote(str(value), safe=""))
+    return "" if fill(path) != path else build_url(operation | {"path": path}, root)
+
+
+def access(anonymous: Client, spec: dict[str, Any], accounts: list[dict[str, str]] | None = None,
+           secrets: list[str] | None = None) -> dict[str, Any]:
+    first = anonymous.request("GET", "/")
+    if not first["status"]:
+        return {"reachable": False, "error": first.get("error", "")}
+    users: list[Client] = []
+    logins: list[dict[str, Any]] = []
+    for account in accounts or []:
+        user = anonymous.session()
+        login = sign_in(user, account)
+        logins.append({name: login[name] for name in ("ok", "found", "detail")})
+        users.append(user)
+        if secrets is not None:
+            secrets += [form for value in [*user.cookies.values(), user.token] if len(value) >= 6
+                        for form in disguises(value)]
+    if not all(login["ok"] for login in logins):
+        users = []  # a comparison needs both, and one account's columns would be easy to misread
+    root = spec.get("openapi") or find_spec(anonymous)[0]
+    check = Access(anonymous, users, root or {})
+    reads, writes = _reads(root, spec.get("endpoints", []))
+    skipped = [item["path"] for item in reads if UNSAFE.search(item["path"])]
+    reads = [item for item in reads if not UNSAFE.search(item["path"])]
+    result: dict[str, Any] = {"reachable": True, "logins": logins, "skipped": skipped, "total": len(reads),
+                              "asks_password": asks_password(first["text"]), "records": [], "left_alone": [], "unread": []}
+
+    records: list[dict[str, Any]] = []
+    for operation in writes if len(users) == 2 else []:
+        item = next((read for read in reads if template(read["path"]) == template(operation["path"]) + "/{}"
+                     and read["path"].endswith("}")), None)
+        if item is None or fill(operation["path"]) != operation["path"]:
+            result["unread"].append(operation["path"])
+            continue
+        if RISKY.search(operation["path"]) or ACCOUNTS.search(operation["path"]) or len(records) >= 5:
+            result["left_alone"].append(operation["path"])
+            continue
+        record = check.create(operation, item)
+        listing = next((read for read in reads if template(read["path"]) == template(operation["path"])), None)
+        record["list"] = build_url(listing, root or {}) if listing else None
+        records.append(record)
+
+    chosen = [(item, _address(item, root or {}, records)) for item in reads[:spec.get("max_endpoints", 100)]]
+    result["rows"] = [check.row(item, url) for item, url in chosen if url]
+    result["no_identifier"] = [{"path": item["path"], "needs": item["needs"]} for item, url in chosen if not url]
+    # B is signed in for certain only where it gets an answer that a signed-out visitor does not get.
+    proven = len(users) == 2 and any(row["seen"][0] == "refused" and row["seen"][2] == "answers" for row in result["rows"])
+    for record in records:
+        result["records"].append(record | (check.compare(record, proven) if record["id"] else {
+            "url": record["collection"], "outcome": "untested", "detail": record["problem"], "in_lists": []}))
+    result["graphql"] = [graphql(check, path) for path in spec.get("graphql", [])[:3]]
+    result |= {"secrets": list(check.secrets.values()), "rate_headers": sorted(check.rates), "json_replies": check.api}
+    last = anonymous.request("GET", "/")
+    return result | {"alive_after": bool(last["status"]), "last_error": last.get("error", "")}
+
+
+def _core(kind: Any) -> dict[str, Any]:
+    """A GraphQL type without its list and non-null wrappers."""
+    while isinstance(kind, dict) and kind.get("ofType"):
+        kind = kind["ofType"]
+    return kind if isinstance(kind, dict) else {}
+
+
+def _free(field: dict[str, Any]) -> bool:
+    """Whether a field can be asked for without arguments."""
+    return not any((arg.get("type") or {}).get("kind") == "NON_NULL" and arg.get("defaultValue") is None
+                   for arg in field.get("args") or [])
+
+
+def graphql_queries(schema: dict[str, Any]) -> list[str]:
+    """Up to three small valid queries, built from the server's own description."""
+    types = {item.get("name"): item for item in schema.get("types") or []}
+    name = (schema.get("queryType") or {}).get("name")
+    queries = []
+    for field in (types.get(name) or {}).get("fields") or []:
+        if not re.fullmatch(r"\w{1,100}", field["name"]) or not _free(field) or RISKY.search(field["name"]) or UNSAFE.search(field["name"]):
+            continue
+        core = _core(field.get("type"))
+        inner = ""
+        if core.get("kind") not in {"SCALAR", "ENUM"}:
+            plain = [item["name"] for item in (types.get(core.get("name")) or {}).get("fields") or []
+                     if re.fullmatch(r"\w{1,100}", item["name"]) and _free(item) and _core(item.get("type")).get("kind") in {"SCALAR", "ENUM"}]
+            inner = f"{{{' '.join(plain[:5]) if core.get('kind') == 'OBJECT' and plain else '__typename'}}}"
+        queries.append(f"{{{field['name']}{inner}}}")
+    return queries[:3]
+
+
+def graphql(check: Access, path: str) -> dict[str, Any]:
+    """Valid queries must work, and a faulty one must not show the inside of the server."""
+    client = check.users[0] if check.users else check.anonymous
+
+    def ask(query: str) -> dict[str, Any]:
+        reply = client.request("POST", path, {"Content-Type": "application/json"}, json.dumps({"query": query}).encode())
+        check.look(client, reply, path)
+        return reply
+
+    result: dict[str, Any] = {"path": path, "found": True, "described": False, "cut": False, "queries": [],
+                              "traces": []}
+    described = ask(SCHEMA_QUERY)
+    if described["status"] in {0, 404, 405, 501}:
+        return result | {"found": False}
+    replies = []
+    result["cut"] = len(described["text"]) >= MAX_BODY
+    try:
+        queries = graphql_queries(parse(described)["data"]["__schema"])
+        result["described"] = True
+    except (AttributeError, KeyError, TypeError):  # introspection is off, or the answer has another shape
+        queries = []
+    if queries:
+        for query in queries:
+            reply = ask(query)
+            replies.append(reply)
+            answer = parse(reply)
+            errors = answer.get("errors") if isinstance(answer, dict) else None
+            refused = reply["status"] in {401, 403} or (errors and re.search(
+                r"(?i)unauth|forbidden|permission|not authori[sz]ed|log ?in|sign ?in", json.dumps(errors)))
+            works = reply["status"] == 200 and isinstance(answer, dict) and bool(answer.get("data")) and not errors
+            status = "passed" if works else "blocked" if refused else "failed" if reply["status"] >= 500 else "partial"
+            result["queries"].append({"query": query, "status": status, "exchange":
+                                      exchange(reply, 0 if secret_fields(answer) else 600), "detail":
+                                      f"Answered {reply['status']}" + (" with errors" if errors else "")})
+    replies += [ask("{shrikeUnknownField}"), ask("{")]
+    for reply in replies:
+        kind = next((name for name, pattern in TRACES if re.search(pattern, reply["text"])), "")
+        if kind or re.search(r'"(?:stacktrace|stackTrace|debugMessage)"\s{0,5}:\s{0,5}[\["]\s{0,20}"?[^\s"\]]', reply["text"]):
+            result["traces"].append({"kind": kind or "stack trace field", "exchange": exchange(reply, 1200)})
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["wait", "passive", "contract"])
+    parser.add_argument("mode", choices=["wait", "passive", "contract", "access"])
     parser.add_argument("--input", required=True)
     parser.add_argument("--base")
     parser.add_argument("--host")
-    parser.add_argument("--account", help="File with the test account. It is deleted as soon as it has been read")
+    parser.add_argument("--account", help="File with the test account, or a list of them. It is deleted as soon as it has been read")
     options = parser.parse_args()
     with open(options.input, encoding="utf-8") as handle:
         spec = json.load(handle)
-    account, secrets = None, []
+    account: Any = None
+    secrets: list[str] = []
     if options.account:
         with open(options.account, encoding="utf-8") as handle:
             account = json.load(handle)
         os.unlink(options.account)
-        secrets = disguises(account["password"]) + disguises(f"{account['username']}:{account['password']}")
+        for item in account if isinstance(account, list) else [account]:
+            secrets += disguises(item["password"]) + disguises(f"{item['username']}:{item['password']}")
     try:
         if options.mode == "wait":
             result = wait(spec)
         else:
-            check = passive if options.mode == "passive" else contract
-            result = check(Client(options.base, options.host), spec, account, secrets)
+            checks: dict[str, Callable[..., dict[str, Any]]] = {
+                "passive": passive, "contract": contract, "access": access}
+            result = checks[options.mode](Client(options.base, options.host), spec, account, secrets)
     except Exception as error:  # noqa: BLE001
         # A traceback could quote a value from the application or the account.
         print(mask(redact(f"{type(error).__name__}: {error}"), secrets), file=sys.stderr)

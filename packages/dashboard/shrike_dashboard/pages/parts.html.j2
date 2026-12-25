@@ -1,0 +1,67 @@
+{% macro tag(level, words) %}<span class="tag {{ level }}">{{ words }}</span>{% endmacro %}
+{% macro status(value) %}{{ tag(*look(value)) }}{% endmacro %}
+{% macro severity(level) %}{{ tag({"critical": "bad strong", "high": "bad", "medium": "warn"}.get(level, "none"), level) }}{% endmacro %}
+{% macro judged(value) %}{{ tag(*{"verified": ("solid", "verified"), "unverified": ("none", "not confirmed")}.get(value, ("none", "false alarm"))) }}{% endmacro %}
+{% macro command(text) %}<div class="command"><code>{{ text }}</code></div>{% endmacro %}
+{% macro row(name, value) %}{% if value %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endif %}{% endmacro %}
+{% macro place(item) %}{% if item.file %}<code>{{ item.file }}{% if item.line %}:{{ item.line }}{% endif %}</code>{% elif item.url %}<code>{{ item.url }}</code>{% elif item.package %}<code>{{ item.package }} {{ item.package_version or "" }}</code>{% endif %}{% endmacro %}
+
+{% macro proofs(items, href) %}
+<ul class="proofs">
+{% for proof in items %}
+{% set link = href(proof.artifact) %}
+<li><strong>{{ proof.kind.replace("_", " ")|capitalize }}.</strong> <span class="text">{{ proof.summary }}</span>
+{% if link and proof.artifact.lower().endswith(".png") %}<a class="shot" href="{{ link }}"><img src="{{ link }}" alt="Screenshot: {{ proof.summary }}" loading="lazy"></a>
+{% elif link %}<br><a href="{{ link }}">Open the evidence file</a> <span class="soft">{{ proof.artifact }}</span>
+{% elif proof.artifact %}<br><span class="soft">File kept with the scan, not shown here: {{ proof.artifact }}</span>{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro finding(item, data, href) %}
+<div class="fix"><h4>How to fix it</h4><p class="text">{{ item.recommendation or "No advice was recorded. Review the finding." }}</p></div>
+{% if item.impact %}<h4>Why it matters</h4><p class="text">{{ item.impact }}</p>{% endif %}
+<h4>Details</h4>
+<dl>
+{% if item.priority %}{{ row("Priority", item.priority) }}{% endif %}
+{% if item.file %}<dt>Location</dt><dd><code>{{ item.file }}{% if item.line %}:{{ item.line }}{% endif %}</code></dd>{% endif %}
+{% if item.url %}<dt>Address</dt><dd><code>{{ item.url }}</code></dd>{% endif %}
+{% if item.package %}<dt>Package</dt><dd>{{ item.package }} {{ item.package_version or "" }}{% if item.fixed_version %}, fixed in {{ item.fixed_version }}{% endif %}</dd>{% endif %}
+{{ row("Advisory", item.advisory) }}
+{% if item.cvss is not none %}<dt>CVSS</dt><dd>{{ item.cvss }}</dd>{% endif %}
+{{ row("Weakness", item.cwe|join(", ")) }}
+{{ row("OWASP", item.owasp|join(", ")) }}
+{{ row("Status", item.status_reason) }}
+<dt>Confidence</dt><dd>{{ item.confidence.value }}</dd>
+<dt>Found by</dt><dd>{{ item.scanner }}{% if item.rule_id %}, rule {{ item.rule_id }}{% endif %}</dd>
+</dl>
+<h4>Evidence</h4>
+{% if item.evidence %}{{ proofs(item.evidence, href) }}{% elif data.evidence_included %}<p>No evidence was recorded.</p>{% else %}<p>Evidence is left out because report.include_evidence is false.</p>{% endif %}
+{% endmacro %}
+
+{% macro steps(items) %}
+<ul class="steps">
+{% for step in items %}
+<li>
+<div class="state">{{ tag("none", "not started") if step.status == "not_run" and not step.reason else status(step.status) }}</div>
+<div class="what"><strong>{{ step.title }}</strong> <span class="soft">{{ step.name }}{% if step.duration_s is not none and step.ran %}, {{ step.duration_s|duration }}{% endif %}{% if step.attempt > 1 %}, attempt {{ step.attempt }}{% endif %}</span>
+{% if step.summary %}<p class="text">{{ step.summary }}</p>{% endif %}
+{% if step.reason %}<p class="text reason">{% if step.status != "not_run" %}<strong>Reason:</strong> {% endif %}{{ step.reason }}</p>{% endif %}
+{% for gap in step.gaps[:3] %}<p class="text gap"><strong>Not examined:</strong> {{ gap }}</p>{% endfor %}
+{% if step.gaps|length > 3 %}<p class="gap">and {{ plural(step.gaps|length - 3, "more gap") }}, listed under Not checked</p>{% endif %}
+</div>
+</li>
+{% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro pager(page) %}
+{% if page.pages > 1 %}
+<nav class="pager" aria-label="Pages">
+{% if page.page > 1 %}<a href="{{ page.link(page.page - 1) }}">Previous</a>{% endif %}
+<span>Page {{ page.page }} of {{ page.pages }}</span>
+{% if page.page < page.pages %}<a href="{{ page.link(page.page + 1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

@@ -28,6 +28,9 @@ def verdict(statuses: set[CaseStatus]) -> str:
     return "partial"
 
 
+UNMATCHED = "No file or endpoint name matches this requirement, so it may not be implemented. Check it by hand"
+
+
 def run(ctx: StepContext) -> StepResult:
     found = ctx.load("requirements", RequirementSet)
     if found is None or not found.requirements:
@@ -45,12 +48,15 @@ def run(ctx: StepContext) -> StepResult:
     for step, case in cases:
         for requirement_id in dict.fromkeys(case.requirement_ids):
             linked[requirement_id].append((step, case))
-    rows = []
+    rows, unmatched = [], []
     for requirement in found.requirements:
         matches = linked.pop(requirement.requirement_id, [])
         result = verdict({case.status for _, case in matches})
         counts = Counter(case.status.value for _, case in matches)
         note = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+        if result == "not_tested" and requirement.origin == "supplied" and not requirement.components:
+            unmatched.append(requirement.requirement_id)
+            note = f"{note}. {UNMATCHED}" if note else UNMATCHED
         rows.append(TraceRow(
             requirement_id=requirement.requirement_id, text=requirement.text, origin=requirement.origin, result=result,
             # Two steps may number their cases alike, so name the step when an id is ambiguous.
@@ -63,6 +69,10 @@ def run(ctx: StepContext) -> StepResult:
     if untested := [row.requirement_id for row in rows if row.result == "not_tested"]:
         gaps.append(f"{len(untested)} requirement(s) were not tested: {', '.join(untested[:50])}"
                     + (f" and {len(untested) - 50} more" if len(untested) > 50 else ""))
+    if unmatched:
+        gaps.append(f"{len(unmatched)} supplied requirement(s) may not be implemented, because no file or endpoint name "
+                    f"matches them: {', '.join(unmatched[:50])}"
+                    + (f" and {len(unmatched) - 50} more" if len(unmatched) > 50 else ""))
     if linked:
         gaps.append(f"Test cases refer to unknown requirements: {', '.join(sorted(linked)[:20])}")
     return StepResult(

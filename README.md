@@ -1,174 +1,147 @@
-# Shrike
+<div align="center">
 
-Shrike assesses the security and quality of your own software projects from the command line. It reads the project, runs security scanners and, when you allow it, starts the application in isolated containers to test how it behaves. It then writes a report that separates verified findings from unverified ones and lists everything that was not checked.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner-dark.svg">
+  <img src="docs/media/banner-light.svg" alt="Shrike. Tests your own software before someone else does." width="760">
+</picture>
 
-Shrike is a defensive tool. It does not exploit vulnerabilities and it does not change your source code. Use it only on software you own or have permission to test.
+[![CI](https://github.com/Vishwas-Chakilam/shrike/actions/workflows/ci.yml/badge.svg)](https://github.com/Vishwas-Chakilam/shrike/actions/workflows/ci.yml)
+![Python 3.12 or later](https://img.shields.io/badge/python-3.12%2B-3776AB)
+![Windows and Linux](https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-555)
+![Beta](https://img.shields.io/badge/status-beta-E8A33D)
 
-Shrike is proprietary software. See [LICENSE](LICENSE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the components it uses.
+**One command tests the security and the quality of your project, on your own computer, and tells you honestly what it could not check.**
 
-## Install
+[Quick start](#quick-start) · [What it tests](#what-it-tests) · [How it works](#how-it-works) · [Usage guide](docs/usage.md) · [Contributing](CONTRIBUTING.md)
 
-You need Python 3.12 or later on Windows or Linux, plus these programs on your `PATH`:
+</div>
 
-| Program | Needed for |
-| --- | --- |
-| [Temporal CLI](https://docs.temporal.io/cli#install) | Every scan. Shrike starts a private local server when none is running |
-| [Semgrep](https://semgrep.dev/docs/getting-started/), [Gitleaks](https://github.com/gitleaks/gitleaks), [Trivy](https://trivy.dev) and [OSV-Scanner](https://google.github.io/osv-scanner/) | The checks of the same name. Without one, its checks are blocked and the scan is incomplete |
-| [Docker](https://docs.docker.com/get-started/get-docker/) | Standard and deep scans, to run the application and its tests. Version 28 or later, because older versions may not isolate the network fully |
+![A quick scan of the sample web shop in the terminal, from reading the code to the finished report](docs/media/terminal.gif)
 
-Your release contains a wheel, `requirements.txt` and `SHA256SUMS`. Check the files (`sha256sum --check SHA256SUMS` on Linux), then install them into a virtual environment:
+## Why Shrike
 
-```bash
-python -m pip install --require-hashes -r requirements.txt
-python -m pip install --no-deps shrike-*.whl
-```
-
-PowerShell does not expand `*` here, so type the wheel's full name.
+- **One tool instead of ten.** It runs code, secret, dependency, licence and container scanners, starts your application in a sandbox, and tests its API, pages, access rules and speed. You get one report without duplicates.
+- **Evidence, not guesses.** A finding is called *verified* only when something was observed or two independent tools agree. Everything else is marked for a person to review.
+- **Honest gaps.** A check that was skipped, blocked or crashed is never shown as passed. Every report starts with what was not checked.
+- **Safe by design.** It never changes your source code. Your application runs in containers without internet access, and every risky action needs your approval.
+- **Works without an AI model, better with one.** Any OpenAI-compatible provider can help with planning, test ideas and explanations. It can never approve an action or decide that something is safe.
 
 ## Quick start
 
+You need Python 3.12 and, for tests of the running application, [Docker](https://docs.docker.com/get-started/get-docker/). [Install](docs/usage.md#install) lists the scanners.
+
 ```bash
-shrike init
-shrike doctor
-shrike scan path/to/project --mode quick
+git clone https://github.com/Vishwas-Chakilam/shrike.git
+cd shrike
+uv sync --extra all          # uv: https://docs.astral.sh/uv/
+uv run shrike doctor         # says what is missing, and how to get it
 ```
 
-`doctor` lists anything that is missing. The scan ends by printing where the reports are. Start with `report.html` or `report.pdf`.
+Then point it at a project:
 
-## Scan modes
+```bash
+uv run shrike scan path/to/project --mode quick    # reads the code only, about a minute
+uv run shrike scan path/to/project                 # also starts the application and tests it
+uv run shrike dashboard                            # look at the results in your browser
+```
 
-| Mode | What it does |
+No project at hand? `tests/fixtures/webshop` is a small shop with planted mistakes.
+
+## See the results
+
+![The dashboard: overview, list of findings, one finding with evidence and fix, and the page with everything that was not checked](docs/media/dashboard.gif)
+
+`shrike dashboard` is a private page on your own computer. It only reads. The same results are written as PDF, HTML, JSON, SARIF and CSV.
+
+| Report | Coverage of testing standards |
 | --- | --- |
-| `quick` | Repository discovery, static analysis, secrets, dependencies and infrastructure configuration. Runs no project code |
-| `standard` (default) | Adds a threat model, AI security review, requirements, the project's own tests, generated tests, HTTP and API checks, OWASP ZAP baseline, and browser, CLI and desktop checks |
-| `deep` | Adds performance and load tests |
+| ![First page of a report, with severity counts and what was not checked](docs/media/report.png) | ![Table that shows which parts of the OWASP Top 10 were checked, partly checked or not checked](docs/media/standards.png) |
 
-Useful options:
+[Watch a scan, its report and the dashboard (video, 56 seconds)](docs/media/demo.mp4)
 
-```bash
-shrike scan . --only sast --only sca.osv       # just these checks
-shrike scan . --brd requirements.pdf           # test against requirements (PDF, DOCX, Markdown or text)
-shrike scan . --target-url https://staging.example.com   # also test a running application
-shrike scan . --offline                        # no scanner may use the network
-shrike scan . --format html --output ./out     # choose formats and copy the reports
-```
+## What it tests
 
-Other commands: `status`, `findings`, `history`, `audit`, `report`, `resume`, `cancel` and `delete`. Each has `--help`. Ctrl+C pauses a scan, and `shrike resume` continues it without repeating finished steps. `shrike cancel --all` is a kill switch: it stops every scan and refuses new ones until `shrike cancel --clear`.
-
-## Approvals
-
-Shrike asks before it does any of these:
-
-| Action | Name for `--approve` |
-| --- | --- |
-| Download the project's dependencies | `install_dependencies` |
-| Build a container image for the project or its desktop test, which runs build commands with internet access | `build_image` |
-| Pull a container image that is not one of Shrike's own | `pull_image` |
-| Contact the `--target-url` application | `external_target` |
-| Run a load test | `load_test` |
-
-Each answer covers one exact request. You can answer at the prompt, or from another terminal:
-
-```bash
-shrike questions
-shrike answer approve QUESTION_ID --note "Agreed with the team"
-```
-
-With `--non-interactive`, or when the `CI` variable is set, Shrike never waits. Anything that needs approval is reported as **blocked** and the scan as incomplete. Approve specific actions in advance with `--approve install_dependencies`. Changing source code and running arbitrary host commands are always refused.
-
-[examples/github-actions.yml](examples/github-actions.yml) shows a pull request check.
-
-## Configuration
-
-Settings are read in this order, and later ones win:
-
-1. Your own file, `$SHRIKE_HOME/shrike.yaml`, created by `shrike init`.
-2. `shrike.yaml` in the scanned project. **Shrike does not fully trust this file**, because whoever wrote the project wrote it. Only `project`, `scan` and `report` are read. Everything else is ignored with a warning.
-3. A file you pass with `--config`.
-4. Command line options.
-
-A project's file can still narrow a scan, for example with `scan.ui: false` or a different mode. Shrike prints a warning for each scan setting it changes, and the report lists every step this turns off. It cannot change `scan.interactive`, or turn off `scan.offline` if you turned it on.
-
-See [examples/user-config.yaml](examples/user-config.yaml) and [examples/project-shrike.yaml](examples/project-shrike.yaml).
-
-### Secrets
-
-Configuration files hold references, never keys:
-
-- `${NAME}` reads an environment variable.
-- `openbao:secret/data/shrike#llm_key` reads one field from OpenBao or Vault. Set `BAO_ADDR` and `BAO_TOKEN`. The address must use HTTPS unless it is local.
-
-### Language model (optional)
-
-Shrike works without a model. Steps that depend on one are then simplified or skipped, and the report says so. To use an OpenAI-compatible provider, set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL`, then:
-
-```bash
-shrike config llm --input-price 1.0 --output-price 4.0 --max-cost 5
-shrike config llm test
-```
-
-Prices are in US dollars per million tokens. Without them, unless the provider reports its own cost, the cost is shown as unknown and `--max-cost` cannot stop a scan. The `llm.max_tokens_total` limit still applies.
-
-### Traces (optional)
-
-Set `observability.otlp_endpoint` to an OTLP/HTTP address, such as `http://localhost:4318`, to send each finished scan to Grafana Tempo, Jaeger, Langfuse or another OpenTelemetry receiver. `observability.authorization` is a reference to the full `Authorization` header value. If the export fails, Shrike prints a warning and the scan result does not change.
-
-### MCP servers (optional)
-
-Standard and deep scans can call tools on MCP servers that you list under `mcp`. For each server you set the container image, the command, and the exact calls with their arguments. No agent or model can choose or change them. The server runs in a container without network access. With `mount_source: true` it can read the whole project, including any `.env` files.
-
-Shrike stores each answer as evidence but does not interpret it, so an MCP tool never creates a finding.
-
-## Exit codes
-
-| Code | Meaning |
-| --- | --- |
-| 0 | The scan is complete and nothing reached `--fail-on` (default `high`) |
-| 1 | The scan failed or is incomplete. Findings may exist too, so read the report |
-| 2 | A finding reached `--fail-on`, or the command line was wrong |
-| 130 | Cancelled or interrupted |
-
-False positives do not count towards `--fail-on`. Unverified findings do. Steps that are skipped or unsupported do not make a scan incomplete. The report names them, with the reason.
-
-## Reports
-
-`pdf`, `html`, `json` and `sarif` are written by default, and `csv` on request. The HTML report is one file with no scripts and no external requests. In SARIF, `security-severity` is the CVSS score when a tool supplied one. Otherwise it is a fixed number for the severity (critical 9.5, high 8.0, medium 5.5, low 2.0) and `severitySource` says `shrike-severity-mapping`.
-
-Secrets are masked by pattern, which can miss some, and text inside screenshots is not masked. Check a report before you share it.
-
-## Where data is kept
-
-Scan data is stored in `$SHRIKE_HOME`, by default `~/.shrike`: Shrike's database, Temporal's database and log, and one folder per scan under `runs/` with evidence, raw tool logs and reports. Raw logs can contain sensitive data from your project. Docker images and the scanners' own caches are kept where those programs put them.
-
-Shrike does not delete old scans by itself. `shrike delete SCAN_ID` deletes one, and `shrike delete --older-than 30` deletes every ended scan that started more than 30 days ago. Both ask first, unless you add `--yes`. One audit entry with the scan id stays behind, and so do Temporal's database and log. The local Temporal server keeps running after a scan so that paused scans can continue. To remove everything, stop that server first (its process id is in `$SHRIKE_HOME/temporal.pid`), then delete the folder.
-
-## What leaves your computer
-
-Shrike has no telemetry of its own. This is what it, and the programs it runs for you, send during a scan. Docker and the Temporal CLI are separate programs that may also contact their makers, for example to check for updates.
-
-| Destination | What is sent | When |
+| Kind | What Shrike does | `--type` |
 | --- | --- | --- |
-| OSV (`osv.dev`) | Names and versions of your dependencies | Dependency checks, unless `--offline` |
-| Trivy's database registry | A download request | Dependency and infrastructure checks, unless `--offline` |
-| Container registries | Image names | When an image is missing |
-| Package registries, and whatever a project's build contacts | Package names, and anything the build itself sends | After you approve an install or a build |
-| Your language model provider | Parts of your source code, documents and tool output, with known secret patterns masked | Only if you configure one. `--offline` does not turn this off |
-| Your `--target-url` | Test requests | After you approve it |
-| Your OpenTelemetry receiver | Step names, statuses, timings, finding counts, token counts and cost | Only if you configure one |
-| Your OpenBao or Vault server | Requests for the secrets you reference | Only if you use such a reference |
+| **Code** (SAST) | Semgrep with Shrike's own rules, built-in Python checks, review of AI and agent code | `sast` `ai` |
+| **Secrets** | Leaked keys in the files and in the whole git history | `secrets` |
+| **Dependencies** (SCA) | Known flaws through OSV and Trivy, a CycloneDX bill of materials, licences against your policy | `sca` `licenses` |
+| **Containers and infrastructure** | Dockerfile, Compose, Kubernetes and Terraform settings, known flaws in the built image | `iac` `container` |
+| **Running application** (DAST) | HTTP security settings, sessions, OWASP ZAP baseline | `dast` |
+| **API** | Behaviour against its OpenAPI description, wrong and unusual input, GraphQL | `api` `fuzz` |
+| **Access rules** | With two test accounts: can one user read what belongs to another? | `api` `web` |
+| **Web pages** | Forms, links, errors, small screens and accessibility in a real browser | `web` `accessibility` |
+| **Features** | Your existing test suites, generated tests, whole journeys, command-line and desktop programs | `functional` `cli` `desktop` |
+| **Speed** | Load, stepped load and endurance, in deep scans | `performance` |
+| **Design** | STRIDE threat model, and requirements from your document traced to tests | `threat-model` `requirements` |
+| **Change** | What is new, fixed or still open since the last scan | `regression` |
 
-## Known limitations
+Every report also shows how far this covers the OWASP Top 10, API Top 10, LLM Top 10, WSTG, ASVS and the CWE Top 25.
 
-- No automated tool finds every problem. An empty report does not prove that software is secure or correct.
-- Static analysis uses Shrike's bundled Semgrep rules for Python, JavaScript, TypeScript, Java and Go. Other languages get secret, dependency and infrastructure checks only.
-- Dependency checks need a lockfile or pinned versions to be accurate.
-- Existing test suites run for Python (pytest, unittest) and Node.js. Other runners, including Django's `manage.py test`, are reported as unsupported.
-- Dynamic checks need a running application. Shrike uses the project's Compose file or Dockerfile, or generates a Dockerfile for common Python, Node.js and static projects. If the application cannot start, or needs real credentials, use `--target-url`.
-- Python desktop programs are opened on a virtual screen. Electron applications are only read, to check their security settings. Other desktop frameworks are reported as unsupported.
-- Performance numbers come from a limited container on your computer and do not predict production performance.
-- Mobile applications are out of scope. macOS has not been tested.
-- The PDF details at most 500 findings per group and shortens long text. The JSON report has all findings.
+```bash
+shrike scan . --type sast --type secrets     # only these kinds
+shrike scan . --stop-after static            # phase by phase
+shrike scan . --mode deep                    # everything, with load tests
+shrike scan . --brd requirements.pdf         # test against your requirements
+```
 
-## Security
+| Mode | Runs |
+| --- | --- |
+| `quick` | Everything that only reads the project |
+| `standard` | Also starts the application and tests it. This is the default |
+| `deep` | Also load tests and unusual input to the API |
 
-[SECURITY.md](SECURITY.md) describes how Shrike protects your computer, what it does not protect against, and how to report a problem.
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/architecture-dark.svg">
+  <img src="docs/media/architecture-light.svg" alt="Agents request actions, the gateway allows, asks or denies them, tools run in containers, and evidence decides what the report says">
+</picture>
+
+1. **Discover** the languages, frameworks, endpoints and tests of the project.
+2. **Scan** the code, history, dependencies and configuration.
+3. **Plan** which further checks make sense.
+4. **Start** a copy of the application in a sandbox, and **test** it.
+5. **Verify** each finding, compare with the last scan, and **report**.
+
+An agent cannot run anything itself. It asks the gateway, which checks the exact request against a fixed policy: allow, ask you, or deny. Scans run on [Temporal](https://temporal.io), so a crash or a closed terminal loses nothing: `shrike resume` goes on where it stopped.
+
+## Fits into your work
+
+| | |
+| --- | --- |
+| **Pull requests** | `shrike ci init` writes a pipeline for GitHub, GitLab or Azure. `shrike ci summary` and `shrike ci gate` report and decide |
+| **Coding assistants** | `shrike assistant install --for claude-code` (or `cursor`, `agents-md`) lets your assistant start scans and read findings. It cannot approve anything |
+| **Your team's knowledge** | `shrike skills` adds short notes that guide a configured model, such as how your framework is meant to be used |
+| **Before and after a fix** | `shrike compare` shows what is new, fixed and still open |
+
+## Made of packages
+
+Every feature is a package with its own code, tests and README. You can work on one without touching the others. [docs/architecture.md](docs/architecture.md) shows how to add your own.
+
+| Package | Contents |
+| --- | --- |
+| [static](packages/static) | Code, secrets, dependencies, infrastructure, container images |
+| [supply](packages/supply) | Bill of materials and licences |
+| [web](packages/web) | Sandbox, API, access rules, HTTP security, browser |
+| [tests](packages/tests) | Existing and generated tests, journeys, CLI, desktop, load |
+| [quality](packages/quality) | Unusual input, comparison with earlier scans |
+| [requirements](packages/requirements) | Requirements, traceability, threat model |
+| [standards](packages/standards) | Coverage of testing standards |
+| [dashboard](packages/dashboard) | The local web page |
+| [ci](packages/ci) | Build pipelines |
+| [assist](packages/assist) | Skills, and the server for coding assistants |
+| [mcp](packages/mcp) | Your own MCP tools |
+
+## Good to know
+
+- Use Shrike only on software you own or may test. It is a defensive tool: it does not exploit what it finds.
+- It has no telemetry. [What leaves your computer](docs/usage.md#what-leaves-your-computer) lists every connection.
+- It is a beta. No tool finds everything, and an empty report does not prove that software is secure. Read the [known limitations](docs/usage.md#known-limitations).
+- [SECURITY.md](SECURITY.md) explains how Shrike protects your computer, where that protection ends, and how to report a problem.
+
+## Contributing and licence
+
+[CONTRIBUTING.md](CONTRIBUTING.md) gets you from a clone to a tested change. [CHANGELOG.md](CHANGELOG.md) lists what is new.
+
+See [LICENSE](LICENSE) for the terms, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the components Shrike uses.

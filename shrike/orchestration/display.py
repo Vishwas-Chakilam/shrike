@@ -26,6 +26,8 @@ UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\
 COLOURS = {"passed": "green", "completed": "green", "failed": "yellow", "error": "red", "blocked": "red",
            "waiting": "magenta", "running": "cyan", "incomplete": "yellow", "cancelled": "yellow",
            "critical": "bold red", "high": "red", "medium": "yellow"}
+# What the user chose to leave out is summed up in one line, not listed step by step.
+CHOSEN = ("Not part of ", "Not selected by ", "No selected step ", "The scan stops after ")
 SETTLE_S = 0.5  # ignore input typed before a person could have read the question
 
 
@@ -207,7 +209,7 @@ class Progress:
         status, result = row["status"], row["result"]
         if status == "running" and self.out.is_terminal:
             return  # the footer shows it
-        if status == "skipped" and result and result.reason.startswith("Not part of "):
+        if status == "skipped" and result and result.reason.startswith(CHOSEN):
             return
         text = f"{status:<12} {row['name']:<18}"
         if row["finished"] and result:

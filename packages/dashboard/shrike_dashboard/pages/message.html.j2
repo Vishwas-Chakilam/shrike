@@ -1,0 +1,10 @@
+{% extends "base.html.j2" %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+<div class="empty">
+<h1>{{ title }}</h1>
+<p>{{ text }}</p>
+{% if command %}{{ parts.command(command) }}{% endif %}
+<p><a href="/">All scans</a></p>
+</div>
+{% endblock %}

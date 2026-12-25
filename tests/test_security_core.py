@@ -201,6 +201,15 @@ def test_approval_summary_is_redacted(make_ctx):
 # --- what the gateway accepts --------------------------------------------------------------------
 
 
+def test_only_the_scans_own_container_can_be_restarted(make_ctx):
+    ctx = make_ctx()
+    own = ctx.gateway.network
+    assert ctx.gateway.classify(request(ctx, ["restart", "--time", "5", f"{own}-app"])) is Action.MANAGE_SANDBOX
+    for args in ([], ["somebody-elses-app"], [f"{own}-app", "somebody-elses-app"], ["--signal", "KILL", f"{own}-app"]):
+        with pytest.raises(Denied):
+            ctx.gateway.classify(request(ctx, ["restart", *args]))
+
+
 @pytest.mark.parametrize("limits", [
     ["--memory", "0", "--cpus", "1", "--pids-limit", "64"], ["--memory", "1g", "--cpus", "0", "--pids-limit", "64"],
     ["--memory", "1g", "--cpus", "1", "--pids-limit", "-1"],
@@ -212,18 +221,19 @@ def test_container_limits_must_limit(make_ctx, limits):
 
 
 @pytest.mark.parametrize("extra", [
-    "mem_limit: '0', pids_limit: 64", "mem_limit: 1g, pids_limit: -1",
-    "mem_limit: 1g, pids_limit: 64, environment: [HTTPS_PROXY]",
-    "mem_limit: 1g, pids_limit: 64, environment: {A: '${HTTPS_PROXY}'}",
-    "mem_limit: 1g, pids_limit: 64, container_name: not-owned-by-this-scan",
+    "mem_limit: '0', pids_limit: 64, cpus: 1", "mem_limit: 1g, pids_limit: -1, cpus: 1",
+    "mem_limit: 1g, pids_limit: 64", "mem_limit: 1g, pids_limit: 64, cpus: 0",
+    "mem_limit: 1g, pids_limit: 64, cpus: 1, environment: [HTTPS_PROXY]",
+    "mem_limit: 1g, pids_limit: 64, cpus: 1, environment: {A: '${HTTPS_PROXY}'}",
+    "mem_limit: 1g, pids_limit: 64, cpus: 1, container_name: not-owned-by-this-scan",
 ])
 def test_compose_services_are_held_to_the_same_rules(make_ctx, extra):
     ctx = make_ctx()
-    assert classify_compose(ctx, "mem_limit: 1g, pids_limit: 64") is Action.RUN_ISOLATED, "the baseline is allowed"
+    assert classify_compose(ctx, "mem_limit: 1g, pids_limit: 64, cpus: 1") is Action.RUN_ISOLATED, "the baseline is allowed"
     with pytest.raises(Denied):
         classify_compose(ctx, extra)
     with pytest.raises(Denied, match="log driver"):
-        classify_compose(ctx, "mem_limit: 1g, pids_limit: 64", driver="json-file")
+        classify_compose(ctx, "mem_limit: 1g, pids_limit: 64, cpus: 1", driver="json-file")
 
 
 def classify_compose(ctx, extra, driver="local"):

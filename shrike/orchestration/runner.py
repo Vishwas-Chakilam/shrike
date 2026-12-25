@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import threading
 import time
 import traceback
@@ -9,19 +11,24 @@ from pathlib import Path
 from typing import Any
 
 from shrike import catalog
-from shrike.config import Config
+from shrike.catalog import limits, phases_left_out
+from shrike.config import Config, ConfigError, is_reference, resolve
 from shrike.context import LLMError, LLMUnavailable, StepContext
 from shrike.contracts import FindingStatus, Model, ScanPlan, Severity, StepResult, StepStatus
 from shrike.gateway import ApprovalRequired, Cancelled, Denied, Gateway, ToolUnavailable
 from shrike.llm import build_llm
-from shrike.redaction import redact
+from shrike.redaction import redact, register_secret
 from shrike.store import Store
 
+__all__ = ["limits", "phases_left_out"]  # also used from here by the command line and the feature packages
 FINISHED_SCAN = {"completed", "incomplete", "cancelled", "error"}
 ALWAYS = {"cleanup", "report"}  # phases that still run after a cancellation
 INCOMPLETE = {StepStatus.ERROR.value, StepStatus.BLOCKED.value}
+RAN = {StepStatus.PASSED.value, StepStatus.FAILED.value, StepStatus.COMPLETED.value}
+LIMITED = 3  # exit code: what ran is fine, but part of what a full answer needs was left out on purpose
 WAITING, CANCELLED = "waiting", "cancelled"
 CANCEL_REASON = "The scan was cancelled"
+HARMLESS = re.compile(r"[a-z]{1,16}|\d{1,6}")  # masking every "production" would only spoil the report
 INSTALL_HINTS = {
     "semgrep": "pip install semgrep",
     "gitleaks": "see https://github.com/gitleaks/gitleaks#installing",
@@ -52,12 +59,36 @@ def saved_config(store: Store, scan_id: str) -> Config:
     return Config.model_validate_json(store.scan(scan_id)["config"])
 
 
+def _mask_supplied(store: Store, scan_id: str, config: Config) -> None:
+    """Mask what the user supplied from the first step on, also in a new process after a resume.
+
+    A name such as DEMO_LOGIN does not say that its value is a secret, so masking by name would miss it.
+    """
+    for account in config.accounts:
+        if account.password.startswith("${"):
+            register_secret(resolve(account.password) or "")
+    given = {name: value for name, value in os.environ.items() if name.startswith("SHRIKE_APP_")}
+    used = (store.run_dir(scan_id) / "state" / "app_settings.json").is_file()  # before that nothing can contain them
+    for name, value in given.items():
+        if is_reference(value) and not used:
+            continue
+        try:
+            value = resolve(value) or ""
+        except ConfigError:
+            continue  # it cannot be read, so the application cannot get it now either
+        if not HARMLESS.fullmatch(value) or re.search(r"(?i)pass|pwd|secret|token|key", name):
+            register_secret(value)
+            for line in value.splitlines():
+                register_secret(line)
+
+
 def build_context(store: Store, scan_id: str, cancel: threading.Event | None = None) -> StepContext:
     scan = store.scan(scan_id)
     target = Path(scan["target"])
     if not target.is_dir():
         raise FileNotFoundError("The scanned project no longer exists")
     config = Config.model_validate_json(scan["config"])
+    _mask_supplied(store, scan_id, config)
     gateway = Gateway(scan_id, target, config, store, cancel)
     return StepContext(scan_id=scan_id, target=target, config=config, gateway=gateway, store=store,
                        llm=build_llm(config, gateway, store, scan_id), options=scan["options"], cancel=gateway.cancel)
@@ -90,6 +121,8 @@ def _skip_reason(store: Store, scan_id: str, spec: catalog.StepSpec, config: Con
         return reason
     if not spec.optional:
         return None  # a plan may come from an LLM, so it cannot switch off a mandatory step
+    if spec.phase == "provision" and config.scan.stop_after == "provision":
+        return None  # the plan sees no later step that needs the application, but starting it is what was asked for
     plan = _saved_plan(store, scan_id)
     for item in plan.steps if plan else []:
         if item.name == spec.name and not item.enabled:
@@ -245,24 +278,40 @@ def close_unfinished(store: Store, scan_id: str, reason: str) -> None:
             reason=catalog.exclusion(spec, config.scan) or reason))
 
 
+def examines(spec: catalog.StepSpec) -> bool:
+    """Whether a step looks at the project itself. Steps after clean-up only work on the results of others."""
+    return spec.section != "core" and spec.phase != "verify"
+
+
 def coverage_problems(store: Store, scan_id: str, ignore: str | None = None) -> list[tuple[str, str]]:
     """(step, reason) for everything in scope that did not run properly. Empty means coverage is complete."""
     rows = step_rows(store, scan_id)
     config = saved_config(store, scan_id)
     problems, assessed = [], False
+    ended = store.scan(scan_id)["status"] == "completed"
     for spec in catalog.STEPS:
         if spec.name == ignore or catalog.exclusion(spec, config.scan):
             continue
         row = rows.get(spec.name)
+        if row is None and ended:
+            continue  # "completed" was only stored because no step was missing then, so this one was added to Shrike later
         if row is None or not row["finished"]:
             problems.append((spec.name, "Did not run"))
         elif row["status"] in INCOMPLETE:
             problems.append((spec.name, row["result"].reason if row["result"] else row["status"]))
-        elif spec.section != "core" and row["status"] in {"passed", "failed", "completed"}:
+        elif examines(spec) and row["status"] in RAN:
             assessed = True
     if not assessed and not problems:
         problems.append(("scan", "No assessment step ran to completion, so nothing was checked"))
     return problems
+
+
+def unchecked_types(store: Store, scan_id: str) -> list[str]:
+    """Types the user asked for although nothing of the kind could be checked, such as desktop for a web server."""
+    rows = step_rows(store, scan_id)
+    checked = {kind for spec in catalog.STEPS if spec.name in rows and rows[spec.name]["status"] in RAN
+               for kind in spec.types}
+    return [kind for kind in saved_config(store, scan_id).scan.types if kind not in checked]
 
 
 def exit_code(store: Store, scan_id: str, fail_on: Severity) -> int:
@@ -271,6 +320,9 @@ def exit_code(store: Store, scan_id: str, fail_on: Severity) -> int:
         return 130
     if status != "completed" or coverage_problems(store, scan_id):
         return 1
-    return 2 if any(finding.severity.rank >= fail_on.rank and finding.status is not FindingStatus.FALSE_POSITIVE
-                    for finding in store.findings(scan_id)) else 0
+    if any(finding.severity.rank >= fail_on.rank and finding.status is not FindingStatus.FALSE_POSITIVE
+           for finding in store.findings(scan_id)):
+        return 2
+    left_out = phases_left_out(saved_config(store, scan_id).scan) or unchecked_types(store, scan_id)
+    return LIMITED if left_out else 0
 

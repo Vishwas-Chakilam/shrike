@@ -11,6 +11,7 @@ import shutil
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
+from difflib import get_close_matches
 from enum import StrEnum
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -22,7 +23,7 @@ import typer
 import yaml
 
 from shrike import catalog
-from shrike.config import Config, ConfigError, home, load
+from shrike.config import Config, ConfigError, ScanConfig, home, load
 from shrike.contracts import Action, Decision, FindingStatus, Severity, StepResult, StepStatus
 from shrike.gateway import DEFAULT_POLICY, Cancelled, Gateway, GatewayError
 from shrike.llm import check_connection
@@ -40,17 +41,24 @@ from shrike.orchestration.display import (
     usage,
 )
 from shrike.orchestration.runner import (
+    LIMITED,
     build_context,
     clean,
     coverage_problems,
+    examines,
     exit_code,
     is_finished,
+    limits,
+    phases_left_out,
     saved_config,
     step_rows,
+    unchecked_types,
 )
 from shrike.packages import FEATURES
+from shrike.paths import real
 from shrike.redaction import redact
 from shrike.sandbox import Sandbox
+from shrike.spec import TYPES, StepSpec
 from shrike.store import Store
 from shrike.toolspecs import TOOLS
 
@@ -66,6 +74,17 @@ for _feature in FEATURES:
         app.add_typer(getattr(import_module(_module), _attribute), name=_name)
 
 DOCTOR_SCAN = "0" * 12  # doctor uses the gateway too, under an id no real scan has
+DOCKER_BEFORE_PROVISION = {"secrets.history", "ext.mcp"}  # every dynamic step needs Docker too
+PHASES = {
+    "discover": "Reads the project's files to learn its languages, framework, endpoints and dependencies.",
+    "static": "Checks the files without running the project.",
+    "plan": "Decides which of the later steps suit this project, and in what order they run.",
+    "provision": "Builds the application and starts it in isolated containers. Building needs your approval.",
+    "dynamic": "Tests the running application, its programs and its own test suites.",
+    "cleanup": "Removes the containers and images this scan made.",
+    "verify": "Looks for evidence that confirms or refutes each finding, and compares results.",
+    "report": "Writes the reports, including what was not checked.",
+}
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")  # upper case only, so a pasted key is refused
 
 
@@ -73,6 +92,14 @@ class Mode(StrEnum):
     QUICK = "quick"
     STANDARD = "standard"
     DEEP = "deep"
+
+
+class LastPhase(StrEnum):
+    DISCOVER = "discover"
+    STATIC = "static"
+    PLAN = "plan"
+    PROVISION = "provision"
+    DYNAMIC = "dynamic"
 
 
 class Format(StrEnum):
@@ -103,7 +130,7 @@ def _fail(message: str, code: int = 1) -> typer.Exit:
     return typer.Exit(code)
 
 
-def _pick(store: Store, prefix: str | None, active: bool = False) -> str:
+def pick_scan(store: Store, prefix: str | None, active: bool = False) -> str:
     """Resolve an id prefix, or take the latest scan (the latest unfinished one if `active`)."""
     scans = [row["scan_id"] for row in store.scans()]
     if prefix is None:
@@ -118,8 +145,11 @@ def _pick(store: Store, prefix: str | None, active: bool = False) -> str:
     return matches[0]
 
 
-def _print_json(value: object) -> None:
+def print_json(value: object) -> None:
     print(json.dumps(value, indent=2, default=str))  # ASCII output, so control characters are escaped
+
+
+_pick, _print_json = pick_scan, print_json  # old names, until every feature package uses the public ones
 
 
 def _is_link(path: Path) -> bool:
@@ -165,6 +195,39 @@ def _check_only(items: list[str]) -> list[str]:
     return items
 
 
+def _check_types(items: list[str]) -> list[str]:
+    for item in items:
+        if item not in TYPES:
+            close = get_close_matches(item, TYPES, 1)
+            hint = f" Did you mean {close[0]}?" if close else ""
+            raise typer.BadParameter(f"{safe(item)!r} is not a scan type.{hint} Choose from: {', '.join(TYPES)}. "
+                                     "Explained by: shrike types", param_hint="--type")
+        if not any(item in spec.types for spec in catalog.STEPS):
+            raise typer.BadParameter(f"no installed check has the type {item!r}. See: shrike types", param_hint="--type")
+    return items
+
+
+def _check_selection(scan: ScanConfig) -> None:
+    """Refuse options that leave nothing of something the user asked for. The result would look clean."""
+    _check_only(scan.only)
+    _check_types(scan.types)
+    running = [spec for spec in catalog.STEPS if not catalog.exclusion(spec, scan)]
+    idle = [f"--type {item}" for item in scan.types if not any(item in spec.types for spec in running)]
+    idle += [f"--only {item}" for item in scan.only
+             if not any(spec.name == item or spec.name.startswith(f"{item}.") for spec in running)]
+    if idle:
+        given = [*(f"--type {item}" for item in scan.types), *(f"--only {item}" for item in scan.only),
+                 *([f"--stop-after {scan.stop_after}"] if scan.stop_after else [])]
+        raise typer.BadParameter(f"these settings together leave no check for {', '.join(idle)}. "
+                                 f"In effect, from the command line or a configuration file: {' '.join(given)}",
+                                 param_hint="--type, --only or --stop-after")
+    # Reading requirements counts only if asked for: --only never leaves that step out.
+    checks = [spec for spec in running if spec.phase in {"static", "dynamic"} and (scan.types or spec.section != "core")]
+    if (scan.types or scan.only) and not checks:
+        raise typer.BadParameter(f"{', '.join([*scan.types, *scan.only])} only works on the results of other checks. "
+                                 "Add at least one of those, such as --type sast", param_hint="--type or --only")
+
+
 def _check_approve(actions: list[Action]) -> list[Action]:
     for action in actions:
         if DEFAULT_POLICY.get(action) is not Decision.ASK:
@@ -181,12 +244,12 @@ def _check_kill_switch(store: Store) -> None:
 
 def _copy_reports(store: Store, scan_id: str, result: StepResult | None, output: Path) -> list[Path]:
     """Copy what the report step wrote, dropping its top folder. Links are never followed out of the run."""
-    base = store.run_dir(scan_id).resolve()
+    base = real(store.run_dir(scan_id))
     if _is_link(output):
         raise OSError("The report directory cannot be a link")
     copied = []
     for name in result.artifacts if result else []:
-        source = (base / name).resolve()
+        source = real(base / name)
         if not source.is_relative_to(base) or not source.is_file():
             continue
         parts = source.relative_to(base).parts
@@ -244,18 +307,21 @@ def _summary(store: Store, scan_id: str, fail_on: Severity) -> int:
     findings = [item for item in store.findings(scan_id) if item.status is not FindingStatus.FALSE_POSITIVE]
     counts = ", ".join(f"{sum(item.severity is level for item in findings)} {level.value}" for level in Severity)
     say(f"\nScan {scan_id} {scan['status']}. Findings: {counts}. LLM: {usage(store, scan_id)}")
+    config = saved_config(store, scan_id)
+    _say_limits(limits(config.scan))
     if scan["status"] != "cancelled":
         for name, reason in coverage_problems(store, scan_id):
             say(f"  Not covered: {markup(name)}. {markup(reason)}")
-    config = saved_config(store, scan_id)
+        for kind in unchecked_types(store, scan_id):
+            say(f"  Not checked: {kind}. You asked for this type, but none of its checks ran to completion")
     for row in store.steps(scan_id):
         spec, result = catalog.BY_NAME.get(row["name"]), row["result"]
         if spec is None or result is None or catalog.exclusion(spec, config.scan):
             continue
         if row["status"] in {"skipped", "unsupported"}:
             say(f"  Note: {markup(row['name'])} {row['status']}. {markup(result.reason)}")
-        elif result.coverage_gaps:
-            say(f"  Note: {markup(row['name'])} left {len(result.coverage_gaps)} coverage gaps, listed in the report")
+        elif count := len(result.coverage_gaps):
+            say(f"  Note: {markup(row['name'])} left {count} coverage gap{'s' * (count != 1)}, listed in the report")
     report = step_rows(store, scan_id).get("report")
     if report and report["result"] and report["result"].artifacts:
         say("Reports:")
@@ -268,7 +334,17 @@ def _summary(store: Store, scan_id: str, fail_on: Severity) -> int:
     code = exit_code(store, scan_id, fail_on)
     if code == 2:
         say(f"At least one finding is {fail_on.value} or above.")
+    if code == LIMITED:
+        say(f"Nothing that ran found a problem of {fail_on.value} or above, but this is not a full pass, because part of "
+            f"what you could expect was not run (exit code {LIMITED}).")
+    if phases_left_out(config.scan):
+        say("To run every phase, start a new scan with --stop-after dynamic.")
     return code
+
+
+def _say_limits(lines: list[str]) -> None:
+    if lines:
+        say(f"[yellow]Limited scan.[/yellow] {markup('. '.join(lines))}. The rest is not checked.")
 
 
 @app.command()
@@ -281,6 +357,11 @@ def scan(
     max_cost: Annotated[float | None, typer.Option(min=0, help="LLM budget in US dollars")] = None,
     only: Annotated[list[str] | None, typer.Option(help="Run only this check or group, such as sast or sca.osv. "
                                                    "Repeatable")] = None,
+    types: Annotated[list[str] | None, typer.Option("--type", metavar="TYPE", help="Run only this kind of check, in any "
+                                                    "mode, such as sast, sca or dast. Repeatable. With --only, a check "
+                                                    "must match both. See: shrike types")] = None,
+    stop_after: Annotated[LastPhase | None, typer.Option(help="Last phase to run. Clean-up, verification and the report "
+                                                         "always follow. See: shrike phases")] = None,
     approve: Annotated[list[Action] | None, typer.Option(help="Approve an action in advance. Repeatable")] = None,
     offline: Annotated[bool, typer.Option("--offline", help="No scanner may use the network")] = False,
     target_url: Annotated[str | None, typer.Option(help="Also test this running application. Needs approval")] = None,
@@ -302,9 +383,11 @@ def scan(
     settings, warnings = load(root, config)
     if mode:
         settings.scan.mode = mode.value  # type: ignore[assignment]
-    if only:
-        settings.scan.only = only
-    _check_only(settings.scan.only)
+    if only or types:  # what is asked for here replaces a selection from a configuration file
+        settings.scan.only, settings.scan.types = only or [], list(dict.fromkeys(types or []))
+    if stop_after:
+        settings.scan.stop_after = stop_after.value  # type: ignore[assignment]
+    _check_selection(settings.scan)
     settings.scan.offline = settings.scan.offline or offline
     if non_interactive or os.environ.get("CI", "").lower() in {"1", "true"}:
         settings.scan.interactive = False
@@ -317,17 +400,20 @@ def scan(
 
     store = Store()
     _check_kill_switch(store)
-    if brd and settings.scan.mode == "quick":
-        warnings.append("Quick mode does not test requirements. Use --mode standard or deep with --brd")
+    if brd:
+        extract = catalog.BY_NAME.get("brd.extract")  # from a package that may not be installed
+        if reason := catalog.exclusion(extract, settings.scan) if extract else "The package for it is not installed":
+            warnings.append(f"This scan does not test requirements, so --brd has no effect. Reason: {reason}")
     disabled = [name for name in ("security", "functional", "ui", "nonfunctional") if not getattr(settings.scan, name)]
     if disabled:  # a project's own shrike.yaml can do this, so say it out loud
         warnings.append(f"Configuration turns off these sections: {', '.join(disabled)}")
     for warning in warnings:
         say(f"[yellow]Warning:[/yellow] {markup(warning)}", error=True)
     scan_id = store.create_scan(root, settings.scan.mode, settings.model_dump_json(), options)
-    store.audit(scan_id, "user", "scan.created", {"mode": settings.scan.mode, "warnings": warnings,
+    store.audit(scan_id, "user", "scan.created", {"mode": settings.scan.mode, "warnings": warnings, "limits": limits(settings.scan),
                                                   "pre_approved": settings.security.pre_approved})
     say(f"Scan {scan_id}: {markup(root)} ({settings.scan.mode})")
+    _say_limits(limits(settings.scan))
     _drive(store, scan_id)
 
 
@@ -340,7 +426,7 @@ def _drive(store: Store, scan_id: str) -> None:
 def resume(scan_id: ScanId = None) -> None:
     """Continue an interrupted scan. Finished steps are not repeated."""
     store = Store()
-    chosen = _pick(store, scan_id, active=True)
+    chosen = pick_scan(store, scan_id, active=True)
     if is_finished(store, chosen):
         say(f"Scan {chosen} already ended. Start a new one to check the project again.")
         raise _finish(store, chosen)
@@ -376,7 +462,7 @@ def cancel(
         for item in chosen:  # so that clearing the switch cannot bring a stopped scan back to life
             service.request_cancel(store, item)
     else:
-        chosen = [_pick(store, scan_id, active=True)]
+        chosen = [pick_scan(store, scan_id, active=True)]
     failed = False
     for item in chosen:
         if is_finished(store, item):
@@ -408,9 +494,9 @@ def _questions(store: Store, scan_id: str | None = None) -> list[dict[str, Any]]
 def questions(scan_id: ScanId = None, as_json: AsJson = False) -> None:
     """Show approvals that scans are waiting for."""
     store = Store()
-    rows = _questions(store, _pick(store, scan_id) if scan_id else None)
+    rows = _questions(store, pick_scan(store, scan_id) if scan_id else None)
     if as_json:
-        _print_json(rows)
+        print_json(rows)
         return
     for row in rows:
         say(f"{row['digest'][:12]}  scan {row['scan_id']}, asked {row['created']}")
@@ -429,7 +515,7 @@ def answer_command(
 ) -> None:
     """Approve or deny one pending request. The answer is final and covers only that exact request."""
     store = Store()
-    rows = [row for row in _questions(store, _pick(store, scan_id) if scan_id else None)
+    rows = [row for row in _questions(store, pick_scan(store, scan_id) if scan_id else None)
             if row["digest"].startswith((question or "").lower())]
     if not rows:
         raise _fail("No pending question matches. See: shrike questions")
@@ -453,7 +539,7 @@ def answer_command(
 def status(scan_id: ScanId = None, as_json: AsJson = False) -> None:
     """Show a scan's progress."""
     store = Store()
-    chosen = _pick(store, scan_id)
+    chosen = pick_scan(store, scan_id)
     row = store.scan(chosen)
     steps = store.steps(chosen)
     ended = is_finished(store, chosen)
@@ -466,8 +552,8 @@ def status(scan_id: ScanId = None, as_json: AsJson = False) -> None:
         "pending_approvals": 0 if ended else len(store.approvals(chosen, pending_only=True)),
     }
     if as_json:
-        _print_json({"scan_id": chosen, "target": row["target"], "mode": row["mode"], "status": row["status"],
-                     "worker_running": running, "created": row["created"], "updated": row["updated"],
+        print_json({"scan_id": chosen, "target": row["target"], "mode": row["mode"], "status": row["status"],
+                     "limits": _saved_limits(row), "worker_running": running, "created": row["created"], "updated": row["updated"],
                      "counters": counters, "steps": [
                          {key: step[key] for key in ("name", "agent", "status", "attempt", "started", "finished")}
                          | {"summary": step["result"].summary if step["result"] else "",
@@ -476,6 +562,7 @@ def status(scan_id: ScanId = None, as_json: AsJson = False) -> None:
     elapsed = duration(seconds_since(row["created"], row["updated"] if ended else None))
     say(f"Scan {chosen}: {row['status']}, {row['mode']} mode, {elapsed}, {usage(store, chosen)}")
     say(f"Target: {markup(row['target'])}")
+    _say_limits(_saved_limits(row))
     if not ended and not running:
         say(f"No process is running this scan. Continue it with: shrike resume {chosen}")
     show_table(["step", "agent", "status", "time", "summary"], [
@@ -501,10 +588,10 @@ def findings(
 ) -> None:
     """List the issues a scan found."""
     store = Store()
-    rows = [item for item in store.findings(_pick(store, scan_id))
+    rows = [item for item in store.findings(pick_scan(store, scan_id))
             if item.severity.rank >= severity.rank and state in (None, item.status)]
     if as_json:
-        _print_json([item.model_dump(mode="json") for item in rows])
+        print_json([item.model_dump(mode="json") for item in rows])
         return
     if not rows:
         say("No findings match.")
@@ -519,7 +606,7 @@ def findings(
 def report(scan_id: ScanId = None, output: Output = None, formats: Formats = None) -> None:
     """Write a scan's reports again, for example in another format."""
     store = Store()
-    chosen = _pick(store, scan_id)
+    chosen = pick_scan(store, scan_id)
     destination = _check_output(output)
     if not is_finished(store, chosen):
         say("[yellow]Warning:[/yellow] This scan has not ended, so the report is partial.", error=True)
@@ -537,17 +624,25 @@ def report(scan_id: ScanId = None, output: Output = None, formats: Formats = Non
         say(markup(path))
 
 
+def _saved_limits(row: dict[str, Any]) -> list[str]:
+    try:
+        return limits(Config.model_validate_json(row["config"]).scan)
+    except ValueError:  # written by another version of Shrike: one old scan must not hide the others
+        return ["The saved settings could not be read"]
+
+
 @app.command()
 def history(as_json: AsJson = False) -> None:
     """List previous scans."""
     store = Store()
     rows = [{key: row[key] for key in ("scan_id", "status", "mode", "created", "target")}
-            | {"findings": len(store.findings(row["scan_id"]))} for row in store.scans()]
+            | {"limits": _saved_limits(row), "findings": len(store.findings(row["scan_id"]))} for row in store.scans()]
     if as_json:
-        _print_json(rows)
+        print_json(rows)
     elif rows:
-        show_table(["scan", "status", "mode", "started", "findings", "target"], [
-            [row["scan_id"], row["status"], row["mode"], row["created"], row["findings"], row["target"]]
+        show_table(["scan", "status", "mode", "scope", "started", "findings", "target"], [
+            [row["scan_id"], row["status"], row["mode"], "limited" if row["limits"] else "-", row["created"],
+             row["findings"], row["target"]]
             for row in rows])
     else:
         say("No scans yet.")
@@ -565,7 +660,7 @@ def delete(
     if bool(scan_ids) == (older_than is not None):
         raise typer.BadParameter("give either scan ids or --older-than DAYS", param_hint="SCAN_ID")
     if scan_ids:
-        chosen = list(dict.fromkeys(_pick(store, prefix) for prefix in scan_ids))
+        chosen = list(dict.fromkeys(pick_scan(store, prefix) for prefix in scan_ids))
         if running := [item for item in chosen if not is_finished(store, item)]:
             raise _fail(f"Not ended yet: {', '.join(running)}. Use `shrike cancel` first")
     else:
@@ -602,12 +697,69 @@ def delete(
 def audit(scan_id: ScanId = None, as_json: AsJson = False) -> None:
     """Show every policy decision, tool run and answer."""
     store = Store()
-    rows = store.audit_log(_pick(store, scan_id))
+    rows = store.audit_log(pick_scan(store, scan_id))
     if as_json:
-        _print_json(rows)
+        print_json(rows)
         return
     show_table(["time", "agent", "event", "detail"], [
         [row["at"], row["agent"], row["event"], row["detail"]] for row in rows])
+
+
+# --- what a scan consists of ---------------------------------------------------------------------
+
+
+def _uses_docker(spec: StepSpec) -> bool:
+    return spec.phase in {"provision", "dynamic"} or spec.name in DOCKER_BEFORE_PROVISION
+
+
+@app.command(name="types")
+def types_command(as_json: AsJson = False) -> None:
+    """Show the scan types for `scan --type`, the steps each one runs and whether it needs Docker."""
+    rows: list[dict[str, Any]] = []
+    for name, description in TYPES.items():
+        steps = [spec for spec in catalog.STEPS if name in spec.types]
+        rows.append({"type": name, "description": description, "steps": [spec.name for spec in steps],
+                     "docker_steps": [spec.name for spec in steps if _uses_docker(spec)],
+                     "starts_application": any(spec.needs_app for spec in steps),
+                     "needs_other_types": bool(steps) and not any(examines(spec) for spec in steps)})
+    if as_json:
+        print_json(rows)
+        return
+    show_table(["type", "looks at", "steps", "docker"], [
+        [row["type"], row["description"], ", ".join(row["steps"]) or "none installed, so it cannot be used",
+         "no" if not row["docker_steps"] else "yes" if row["docker_steps"] == row["steps"]
+         else f"only for {', '.join(row['docker_steps'])}"] for row in rows])
+    apps = [row["type"] for row in rows if row["starts_application"]]
+    say(f"\nThese types may first start the application in containers (env.provision): {', '.join(apps)}.")
+    if extra := [row["type"] for row in rows if row["needs_other_types"]]:
+        say(f"These types test nothing by themselves, so combine them with others: {', '.join(extra)}.")
+    say("Every scan also reads the project, removes its containers, verifies findings and writes a report.\n"
+        "Example: shrike scan PATH --type sast --type sca")
+
+
+@app.command()
+def phases(as_json: AsJson = False) -> None:
+    """Show the phases of a scan in order, with their steps."""
+    rows = [{"phase": phase, "description": PHASES[phase],
+             "steps": [{"name": spec.name, "title": spec.title, "types": sorted(spec.types),
+                        "installed": spec.absent is None,
+                        "modes": [mode.value for mode in Mode if mode.value in spec.modes]}
+                       for spec in catalog.STEPS if spec.phase == phase]} for phase in catalog.PHASES]
+    if as_json:
+        print_json(rows)
+        return
+    width = max(len(spec.name) for spec in catalog.STEPS)
+    for number, phase in enumerate(catalog.PHASES, 1):
+        say(f"{number}. [bold]{phase}[/bold]: {PHASES[phase]}")
+        for spec in catalog.STEPS:
+            if spec.phase == phase:
+                modes = [mode.value for mode in Mode if mode.value in spec.modes]
+                note = "" if len(modes) == len(Mode) else f" ({' and '.join(modes)} mode)"
+                note += " (not installed)" if spec.absent else ""
+                say(f"     {spec.name:<{width}}  {markup(spec.title)}{note}")
+    say("\nSteps without a mode run in every mode. Steps that do not suit the project are skipped, with a reason.\n"
+        "To go phase by phase: shrike scan PATH --stop-after static\n"
+        "Clean-up, verification and the report always follow, whichever phase is the last.")
 
 
 # --- set-up --------------------------------------------------------------------------------------

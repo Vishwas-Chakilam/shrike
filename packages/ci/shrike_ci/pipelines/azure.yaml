@@ -1,0 +1,73 @@
+# Runs Shrike on every pull request. Written by `shrike ci init`.
+#
+# Fill in before the first run:
+#   SHRIKE_WHEELS  a directory on the agent with a Shrike release: its wheels, requirements.txt and SHA256SUMS.
+#                  Shrike is private and on no package index. Never install the name "shrike" from an index.
+#   pool           a pool of your own Linux agents with Python 3.12, the Temporal CLI and the scanners that
+#                  `shrike doctor` lists. Microsoft's agents do not have them. Give each machine one job at a time.
+# `pr` works for GitHub and Bitbucket. For Azure Repos it is ignored: add this pipeline as a build validation policy.
+# Do not run your own agents for pull requests from people you do not trust.
+trigger: none
+pr:
+  branches:
+    include: ["*"]
+jobs:
+  - job: shrike
+    displayName: Shrike
+    pool:
+      name: shrike
+    timeoutInMinutes: 60
+    variables:
+      SHRIKE_WHEELS: ""
+    steps:
+      # Before the checkout, and with -I, so that no file of the pull request can take part in the installation.
+      - bash: |
+          set -eu
+          if [ ! -f "$SHRIKE_WHEELS/SHA256SUMS" ]; then
+            echo "Set SHRIKE_WHEELS in this file to a directory with a Shrike release" >&2
+            exit 1
+          fi
+          cd "$SHRIKE_WHEELS"
+          sha256sum --check SHA256SUMS
+          python3 -I -m venv "$AGENT_TEMPDIRECTORY/shrike-venv"
+          "$AGENT_TEMPDIRECTORY/shrike-venv/bin/python" -I -m pip install --require-hashes -r requirements.txt
+          "$AGENT_TEMPDIRECTORY/shrike-venv/bin/python" -I -m pip install --no-index --no-deps ./shrike*.whl
+        displayName: Install Shrike
+      - checkout: self
+        persistCredentials: false
+        fetchDepth: @DEPTH@
+      # Exit code 0 passes. 1 means incomplete, 2 a finding of high severity or above, 3 a scan that was narrowed.
+      - bash: |
+          set -eu
+          export SHRIKE_HOME="$AGENT_TEMPDIRECTORY/shrike-home" PATH="$AGENT_TEMPDIRECTORY/shrike-venv/bin:$PATH"
+          shrike doctor
+          # The last word on what is checked, so a pull request cannot switch checks off in its own shrike.yaml.
+          echo 'scan: {security: true, functional: true, ui: true, nonfunctional: true, offline: false, only: [], types: [], stop_after: null}' \
+            > "$AGENT_TEMPDIRECTORY/shrike-ci.yaml"
+@NOTE@
+          code=0
+          shrike scan . --mode @MODE@ --non-interactive --fail-on high --config "$AGENT_TEMPDIRECTORY/shrike-ci.yaml" \
+            --format html --format json --format sarif --output "$AGENT_TEMPDIRECTORY/shrike-report" || code=$?
+          shrike ci summary --output "$AGENT_TEMPDIRECTORY/shrike-summary.md" || true
+          exit "$code"
+        displayName: Scan
+        # The output can quote the project, which must not be able to give the agent commands.
+        target:
+          commands: restricted
+          settableVariables: []
+      - bash: |
+          if [ -f "$AGENT_TEMPDIRECTORY/shrike-summary.md" ]; then
+            echo "##vso[task.uploadsummary]$AGENT_TEMPDIRECTORY/shrike-summary.md"
+          fi
+        displayName: Summary
+        condition: succeededOrFailed()
+      # The report quotes your code. Everyone who can see the run can download it.
+      - publish: $(Agent.TempDirectory)/shrike-report
+        artifact: shrike-report
+        displayName: Keep the report
+        condition: succeededOrFailed()
+      - bash: |
+          pid="$AGENT_TEMPDIRECTORY/shrike-home/temporal.pid"
+          if [ -f "$pid" ]; then kill "$(cat "$pid")" || true; fi
+        displayName: Stop the local Temporal server
+        condition: always()

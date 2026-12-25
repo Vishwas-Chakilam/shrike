@@ -7,13 +7,14 @@ from pathlib import Path
 from shrike.config import ReportConfig
 from shrike.context import StepContext
 from shrike.contracts import StepResult, StepStatus
+from shrike.paths import real
 from shrike.redaction import mask_logs, redact
 from shrike.reporting import RenderError, render
 
 
 def run(ctx: StepContext) -> StepResult:
     def names(paths: list[Path]) -> list[str]:
-        return [path.resolve().relative_to(ctx.run_dir.resolve()).as_posix() for path in paths]
+        return [real(path).relative_to(real(ctx.run_dir)).as_posix() for path in paths]
 
     # Every other step has finished, so nothing needs the raw tool output any more.
     unmasked = mask_logs(ctx.run_dir / "logs")

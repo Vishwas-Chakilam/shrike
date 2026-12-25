@@ -1,0 +1,38 @@
+{% extends "base.html.j2" %}
+{% block summary %}{% for _, view in rows if view and view.active %}{{ view.data.project }}: {{ view.summary }}. {% endfor %}{% endblock %}
+{% block main %}
+<h1>Scans</h1>
+{% if rows %}
+<p class="soft">{{ plural(page.total, "scan") }}, newest first. The numbers are open findings of every kind, without false alarms.</p>
+<ul class="scans">
+{% for row, view in rows %}
+<li class="card">
+{% if view %}
+<div class="line"><h2><a href="/scans/{{ row.scan_id }}">{{ view.data.project }}</a></h2> {{ parts.tag(*view.state) }}</div>
+<p class="soft text">{{ row.created|when }}, {{ row.mode }} mode{% if view.limits %}, limited{% endif %}, scan {{ row.scan_id }}<br>{{ row.target }}</p>
+{% if view.data.findings %}
+<ul class="counts" aria-label="Open findings by severity">
+{% for level, count in view.counts.items() if count %}<li>{{ parts.severity(level) }} {{ count }}</li>{% endfor %}
+</ul>
+{% else %}<p>{{ "No findings so far." if view.active else "No open findings." }}</p>{% endif %}
+{% if view.active %}<p>{{ view.summary }}</p>{% endif %}
+{% if not view.active and view.incomplete and not view.problems %}<p class="gap"><a href="/scans/{{ row.scan_id }}">Incomplete</a></p>{% endif %}
+{% if not view.active and (view.problems or view.quiet) %}<p class="gap"><a href="/scans/{{ row.scan_id }}/gaps">{{ plural(view.problems|length + view.quiet|length, "check") }} in scope gave no result</a></p>{% endif %}
+{% else %}
+<div class="line"><h2>Scan {{ row.scan_id }}</h2> {{ parts.tag("bad", "cannot be read") }}</div>
+<p class="soft text">{{ row.created|when }}, {{ row.target }}</p>
+<p>Its saved data is damaged or from another version of Shrike.</p>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+{{ parts.pager(page) }}
+{% else %}
+<div class="empty">
+<h2>No scans yet</h2>
+<p>A scan checks one of your projects and shows its progress and results here. To start one, open a terminal and run this with the folder of your project:</p>
+{{ parts.command("shrike scan PATH") }}
+<p class="soft">This page updates when you reload it.</p>
+</div>
+{% endif %}
+{% endblock %}

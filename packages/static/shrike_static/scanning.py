@@ -238,8 +238,9 @@ def neutral(ctx: StepContext, name: str, content: str = "") -> str:
 
 def run_tool(ctx: StepContext, tool: str, args: Sequence[str], output_flag: str, name: str, purpose: str,
              accept: Collection[int], *, target: Path | None = None, timeout_s: int = 1500,
-             env: dict[str, str] | None = None) -> Report:
+             env: dict[str, str] | None = None, subject: Sequence[str] | None = None) -> Report:
     """Run a scanner that writes JSON to a file. `accept` lists the exit codes that mean "it completed".
+    `subject` replaces the last argument, which is otherwise the folder to scan.
 
     With any other code `data` is None, and the caller decides what the code means. The raw report and logs may
     quote project source, so the report is deleted once parsed and the logs are masked in place.
@@ -248,7 +249,7 @@ def run_tool(ctx: StepContext, tool: str, args: Sequence[str], output_flag: str,
     raw.parent.mkdir(parents=True, exist_ok=True)
     raw.unlink(missing_ok=True)  # a report left by an earlier attempt must never be taken for this one
     request = ToolRequest(agent=AGENT, tool=tool, purpose=purpose, timeout_s=timeout_s, env=env or {},
-                          args=[*args, output_flag, str(raw), str(target or ctx.target)])
+                          args=[*args, output_flag, str(raw), *(subject or [str(target or ctx.target)])])
     try:
         outcome = ctx.gateway.run(request)
         stderr = mask_log(Path(outcome.stderr_path).read_bytes().decode("utf-8", "replace"), ctx.target)

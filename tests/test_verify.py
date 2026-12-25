@@ -285,3 +285,10 @@ def test_exhausted_budget_keeps_deterministic_results(make_ctx):
     ctx = make_ctx({"requirements.txt": "lodash==4.17.20\n"}, llm=Broke())
     assert only(ctx, dependency("requirements.txt")).status is FindingStatus.VERIFIED
     assert "cap reached" in verify.run(ctx).coverage_gaps[0]
+
+
+def test_a_run_time_finding_keeps_the_reason_its_step_gave(make_ctx):
+    ctx = make_ctx({"app.py": APP})
+    unsure = finding(scanner="shrike-access", category="API", file=None, line=None, confidence="low",
+                     status=FindingStatus.UNVERIFIED, status_reason="Sharing may be intended")
+    assert (only(ctx, unsure).status, only(ctx, unsure).status_reason) == (FindingStatus.UNVERIFIED, "Sharing may be intended")

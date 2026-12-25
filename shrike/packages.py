@@ -43,6 +43,9 @@ FEATURES = (
     Feature("shrike_quality", "Fuzzing and regression"),
     Feature("shrike_standards", "Coverage of testing standards"),
     Feature("shrike_assist", "Skills and AI assistants"),
+    Feature("shrike_dashboard", "Local dashboard"),
+    Feature("shrike_supply", "Bill of materials and licences"),
+    Feature("shrike_ci", "Build pipelines and pull requests"),
 )
 CORE = Path(__file__).resolve().parent
 

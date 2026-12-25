@@ -1,0 +1,82 @@
+{% extends "scan.html.j2" %}
+{% block content %}
+{% if view.active %}
+<section class="card">
+<h2>In progress</h2>
+{% set done = view.phases|sum(attribute="done") %}
+<progress max="{{ view.steps|length }}" value="{{ done }}" aria-label="Steps that have ended">{{ done }}</progress>
+<p>{{ done }} of {{ plural(view.steps|length, "step") }} have ended.
+{% for step in view.steps if step.status in ["running", "waiting"] %}{% if loop.first %}Now: {% endif %}{{ step.title }}{{ ", " if not loop.last else "." }}{% endfor %}</p>
+<p><a href="/scans/{{ view.scan_id }}/progress">See every step</a></p>
+<p class="soft">The results below are not final. This page updates by itself.</p>
+{% if view.alive %}<p class="soft">To stop the scan safely, run:</p>{{ parts.command("shrike cancel " ~ view.scan_id) }}{% endif %}
+</section>
+{% endif %}
+{% if view.incomplete %}
+<section class="banner bad">
+<h2>{{ "Some checks could not run" if view.active else "This assessment is incomplete" }}</h2>
+{% if view.problems %}<p>These checks gave no result. That is not a pass:</p>
+<ul>{% for step in view.problems[:6] %}<li class="text"><strong>{{ step.title }}</strong> ({{ look(step.status)[1] }}): {{ step.reason or step.summary }}</li>{% endfor %}</ul>{% else %}
+<ul>{% for line in data.incomplete_reasons %}<li class="text">{{ line }}</li>{% endfor %}</ul>{% endif %}
+<p>{% if view.problems|length > 6 %}And {{ view.problems|length - 6 }} more. {% endif %}<a href="/scans/{{ view.scan_id }}/gaps">Everything that was not checked</a></p>
+</section>
+{% endif %}
+{% if view.quiet %}
+<section class="banner warn">
+<h2>{{ plural(view.quiet|length, "check") }} did not apply or could not run</h2>
+<ul>{% for step in view.quiet[:6] %}<li class="text"><strong>{{ step.title }}</strong>: {{ step.reason or step.summary }}</li>{% endfor %}</ul>
+<p>{% if view.quiet|length > 6 %}And {{ view.quiet|length - 6 }} more. {% endif %}<a href="/scans/{{ view.scan_id }}/gaps">Everything that was not checked</a></p>
+</section>
+{% endif %}
+{% if not view.active and not view.incomplete and not view.quiet %}
+<section class="banner good"><h2>Every step in scope ran</h2><p>Automated checks cannot find every problem, so this does not prove that nothing is wrong. <a href="/scans/{{ view.scan_id }}/gaps">What was out of scope</a></p></section>
+{% endif %}
+{% if view.limits %}
+<section class="banner none"><h2>This scan was limited on request</h2><ul>{% for line in view.limits %}<li class="text">{{ line }}</li>{% endfor %}</ul></section>
+{% endif %}
+
+<h2>Findings</h2>
+<ul class="tiles">
+{% for level, count in view.counts.items() %}
+<li><a href="/scans/{{ view.scan_id }}/findings?severity={{ level }}"><span class="number">{{ count }}</span> {{ parts.severity(level) }}</a></li>
+{% endfor %}
+</ul>
+<p>{{ plural(security, "security problem") }} ({{ verified }} verified with evidence, {{ security - verified }} not confirmed) and {{ plural(defects, "functional or quality defect") }}.
+{% if data.false_positives %}{{ plural(data.false_positives|length, "false alarm") }} not counted.{% endif %}</p>
+{% set urgent = data.findings|selectattr("severity.value", "in", ["critical", "high"])|list %}
+{% if urgent %}
+<h2>Start here</h2>
+<ul class="list">
+{% for item in urgent[:5] %}
+<li>{{ parts.severity(item.severity.value) }} <a href="/scans/{{ view.scan_id }}/findings/{{ item.finding_id }}">{{ item.title }}</a> {{ parts.place(item) }}</li>
+{% endfor %}
+</ul>
+{% if urgent|length > 5 %}<p><a href="/scans/{{ view.scan_id }}/findings">See all findings</a></p>{% endif %}
+{% endif %}
+
+{% if not view.active %}
+<h2>Summary from the report</h2>
+{% for line in data.executive_summary %}<p class="text">{{ line }}</p>{% endfor %}
+{% endif %}
+
+<h2>Reports</h2>
+{% if view.reports %}
+<ul class="buttons">
+{% if "report.html" in view.reports %}<li><a class="button" href="/scans/{{ view.scan_id }}/report/report.html">Open the full report</a></li>{% endif %}
+{% for name in view.reports if name != "report.html" %}<li><a class="button quiet" href="/scans/{{ view.scan_id }}/report/{{ name }}">Download {{ name.split(".")[1]|upper }}</a></li>{% endfor %}
+</ul>
+{% endif %}
+{% if not view.active and not ("report.html" in view.reports and "report.pdf" in view.reports) %}
+<p>To write {{ "the report for people to read" if "report.html" not in view.reports else "a PDF as well" }}, run:</p>
+{{ parts.command("shrike report " ~ view.scan_id ~ " --format html --format pdf") }}
+{% elif not view.reports %}<p>The report is written when the scan ends.</p>{% endif %}
+
+<h2>About this scan</h2>
+<dl>
+<dt>Started</dt><dd>{{ data.statistics.started|when }}</dd>
+<dt>Duration</dt><dd>{{ data.statistics.elapsed_s|duration }}</dd>
+<dt>Language model cost</dt><dd>{{ data.statistics.llm_cost }}</dd>
+<dt>Shrike version</dt><dd>{{ data.shrike_version }}</dd>
+</dl>
+<ul>{% for line in data.scope %}<li class="text">{{ line }}</li>{% endfor %}</ul>
+{% endblock %}

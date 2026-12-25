@@ -16,6 +16,8 @@ FEATURE_PHASES = {"static", "provision", "dynamic", "verify"}  # the others belo
 # What a person can ask for with `--type`. A step may belong to several.
 TYPES = {
     "sast": "Static analysis of source code", "secrets": "Leaked credentials", "sca": "Known flaws in dependencies",
+    "licenses": "Bill of materials and licences of dependencies",
+    "container": "Known flaws in the application's container images",
     "iac": "Infrastructure and container configuration", "ai": "Security of AI and agent code",
     "threat-model": "Threats by design", "dast": "Security of the running application", "api": "API behaviour",
     "web": "Pages in a browser", "accessibility": "Use by people with disabilities",
@@ -42,6 +44,7 @@ class StepSpec:
     optional: bool = True  # the coordinator may disable optional steps, giving a reason
     types: frozenset[str] = frozenset()  # keys of TYPES
     needs_app: bool = False  # only useful with a running application, so env.provision must run first
+    alone: bool = False  # disturbs the application, so it runs by itself after the other steps of its phase
     unsuitable: Callable[[Manifest, bool], str | None] | None = None
     """Given what discovery found and whether there is a target URL: why this step has nothing to do, or None."""
     absent: StepResult | None = None  # set when the package this step stands for is not installed

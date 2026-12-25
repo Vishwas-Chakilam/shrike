@@ -1,0 +1,27 @@
+{% extends "base.html.j2" %}
+{% block title %}{{ data.project }}: {{ tabs[tab] }}{% endblock %}
+{% block summary %}{{ view.summary }}{% endblock %}
+{% block main %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">All scans</a></nav>
+<div class="line"><h1>{{ data.project }}</h1> {{ parts.tag(*view.state) }}</div>
+<p class="soft text">{{ data.created|when }}, {{ data.mode }} mode, scan {{ data.scan_id }}<br>{{ data.target }}</p>
+{% for question in view.questions %}
+<section class="banner warn">
+<h2>Shrike needs your answer</h2>
+<p>A step wants to do something that needs your permission. The scan waits until you answer in a terminal.</p>
+<dl><dt>Purpose</dt><dd class="text">{{ question.purpose }}</dd><dt>Action</dt><dd>{{ question.action }}</dd><dt>Asked by</dt><dd>{{ question.agent }} agent</dd></dl>
+{% if question.command %}<p>It would run exactly this:</p><pre tabindex="0">{{ question.command }}</pre>{% endif %}
+<p>To allow it:</p>{{ parts.command("shrike answer approve " ~ question.number) }}
+<p>To refuse it:</p>{{ parts.command("shrike answer deny " ~ question.number) }}
+</section>
+{% endfor %}
+{% if view.active and not view.alive %}
+<section class="banner warn"><h2>Nothing is working on this scan</h2><p>The program that ran it has stopped. To continue where it left off, run:</p>{{ parts.command("shrike resume " ~ view.scan_id) }}</section>
+{% endif %}
+<nav class="tabs" aria-label="Parts of this scan"><ul>
+{% for name, title in tabs.items() %}
+<li><a href="/scans/{{ view.scan_id }}{{ "/" ~ name if name }}"{% if name == tab %} aria-current="page"{% endif %}>{{ title }}{% if name in badges %} <span class="badge">{{ badges[name] }}</span>{% endif %}</a></li>
+{% endfor %}
+</ul></nav>
+{% block content %}{% endblock %}
+{% endblock %}

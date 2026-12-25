@@ -1,0 +1,5 @@
+{
+  "must": [],
+  "allowed": [],
+  "must_not": [{"name": "Working journeys", "category": ["FUNCTIONAL"]}]
+}

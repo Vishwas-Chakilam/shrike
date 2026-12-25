@@ -1,9 +1,11 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -95,6 +97,77 @@ def test_ci_is_never_interactive(created, project, monkeypatch):
 def test_bad_arguments_are_usage_errors(created, project, arguments, capsys):
     assert main(["scan", *(item.replace("{p}", str(project)) for item in arguments)]) == 2
     assert Store().scans() == []
+
+
+def test_types_and_last_phase_are_saved_and_announced(created, project, capsys):
+    assert main(["scan", str(project), "--mode", "quick", "--type", "dast", "--type", "sca", "--type", "sca"]) == 0
+    config, scan = created()
+    assert (config.scan.types, config.scan.only, config.scan.mode) == (["dast", "sca"], [], "quick")
+    assert "Limited scan. Only these scan types: dast, sca. The rest is not checked." in capsys.readouterr().out
+    created_event = next(row for row in Store().audit_log(scan["scan_id"]) if row["event"] == "scan.created")
+    assert "Only these scan types: dast, sca" in created_event["detail"]
+    assert main(["scan", str(project), "--stop-after", "static"]) == 0
+    assert created()[0].scan.stop_after == "static"
+    assert "Phases not run: plan, provision, dynamic" in capsys.readouterr().out
+    assert main(["scan", str(project), "--mode", "quick"]) == 0
+    assert "Limited" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("arguments", "message"), [
+    (["--type", "sats"], "Did you mean sast?"),
+    (["--type", "zzzz"], "sast, secrets, sca"),
+    (["--type", ""], "is not a scan type"),
+    (["--type", "sast", "--type", "nothing-yet"], "no installed check has the type"),
+    (["--type", "dast", "--stop-after", "static"], "leave no check for --type dast"),
+    (["--type", "sast", "--type", "dast", "--stop-after", "static"], "leave no check for --type dast"),
+    (["--type", "sast", "--type", "sca", "--only", "sast"], "leave no check for --type sca"),
+    (["--type", "sast", "--only", "sast", "--only", "sca.osv"], "leave no check for --only sca.osv"),
+    (["--only", "dast", "--stop-after", "static"], "leave no check for --only dast"),
+    (["--stop-after", "report"], "is not one of"),
+    (["--type", "compliance", "--type", "regression"], "only works on the results of other checks"),
+    (["--only", "standards.coverage"], "only works on the results of other checks"),
+])
+def test_a_selection_that_drops_something_asked_for_is_refused(created, project, monkeypatch, capsys, arguments, message):
+    monkeypatch.setitem(commands.TYPES, "nothing-yet", "A type without a step")
+    assert main(["scan", str(project), *arguments]) == 2
+    assert message in " ".join(capsys.readouterr().err.replace("\u2502", " ").split())
+    assert Store().scans() == []
+
+
+def test_a_project_file_cannot_hide_an_empty_type(created, project, capsys):
+    (project / "shrike.yaml").write_text("scan: {types: [dast], stop_after: static}\n", encoding="utf-8")
+    assert main(["scan", str(project)]) == 2
+    assert "--type dast" in capsys.readouterr().err and Store().scans() == []
+    assert main(["scan", str(project), "--type", "sast"]) == 0, "a choice on the command line replaces the file's"
+    shown = capsys.readouterr()
+    assert created()[0].scan.types == ["sast"] and "changes this scan: stop_after = static" in shown.err
+
+
+def test_types_and_phases_describe_the_whole_catalog(home, capsys):
+    assert main(["types", "--json"]) == 0
+    types = {row["type"]: row for row in json.loads(capsys.readouterr().out)}
+    assert set(types) == set(commands.TYPES)
+    assert types["sca"]["docker_steps"] == [] and types["dast"]["starts_application"]
+    assert types["secrets"]["docker_steps"] == ["secrets.history"]
+    assert {name for name, row in types.items() if row["needs_other_types"]} == {"requirements", "compliance", "regression"}
+    assert main(["phases", "--json"]) == 0
+    phases = json.loads(capsys.readouterr().out)
+    assert [row["phase"] for row in phases] == list(catalog.PHASES) == list(commands.PHASES)
+    assert [step["name"] for row in phases for step in row["steps"]] == [spec.name for spec in catalog.STEPS]
+    assert main(["types"]) == 0 and main(["phases"]) == 0
+    shown = capsys.readouterr().out
+    assert "only for secrets.history" in shown and "2. static: Checks the files" in shown
+
+
+def test_the_docker_column_matches_what_steps_use():
+    """The step's own source decides, so a new container step cannot be listed as free of Docker."""
+    for spec in catalog.STEPS:
+        if spec.absent or spec.phase == "cleanup":
+            continue
+        source = Path(find_spec(spec.module).origin).read_text(encoding="utf-8")
+        uses = bool(re.search(r"(?m)^from .*\b(sandbox|runners|target|provisioning)\b", source))
+        assert uses == commands._uses_docker(spec), spec.name
+        assert not (uses and "quick" in spec.modes), f"{spec.name}: exclusion() relies on quick mode without containers"
 
 
 def test_linked_targets_are_refused(created, project, tmp_path):
@@ -196,6 +269,12 @@ def test_json_output_and_filters(finished, capsys):
         json.loads(capsys.readouterr().out)
     assert main(["findings", "--severity", "critical"]) == 0
     assert "No findings" in capsys.readouterr().out
+
+
+def test_status_and_history_survive_settings_from_another_version(finished, capsys):
+    finished.store.create_scan(finished.target, "quick", '{"unknown": 1}', {})
+    assert main(["status"]) == 0 and main(["history"]) == 0
+    assert "saved settings could not be read" in capsys.readouterr().out
 
 
 def test_closed_pipe_is_not_a_crash(finished):

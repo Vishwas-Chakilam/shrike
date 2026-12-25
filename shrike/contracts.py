@@ -6,9 +6,9 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def now() -> str:
@@ -321,3 +321,25 @@ class ScanPlan(Model):
     steps: list[PlannedStep]
     rationale: str = ""
     source: str = Field("deterministic", description="deterministic or llm")
+
+
+# --- extra report sections -----------------------------------------------------------------------
+
+
+class ReportSection(Model):
+    """A table that any step can add to the report: `ctx.save("sections/<step name>/<file name>", ReportSection(...))`.
+
+    The report shows the sections of steps that ran to completion, sorted by file name. All text may be untrusted.
+    """
+
+    title: str
+    introduction: str = ""
+    columns: list[str] = Field(min_length=1, max_length=8)
+    rows: list[list[str]] = []
+    note: str = ""
+
+    @model_validator(mode="after")
+    def _rectangular(self) -> Self:
+        if any(len(row) != len(self.columns) for row in self.rows):
+            raise ValueError("Every row needs one cell per column")
+        return self
